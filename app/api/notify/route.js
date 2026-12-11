@@ -1,57 +1,61 @@
-import { NextResponse } from "next/server";
-import { Resend } from "resend";
+import { NextResponse } from 'next/server';
+import { Resend } from 'resend';
 
-const resend = new Resend(process.env.RESEND_API_KEY);
+const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : null;
 
-export async function POST(request) {
+export async function POST(req) {
   try {
-    const body = await request.json();
-    const { type, applicantName, applicantEmail, jobTitle, location, refId } = body;
+    const body = await req.json();
+    const toEmail = process.env.ADMIN_NOTIFICATION_EMAIL || 'admin@elderlycareuk.org';
+    const fromEmail = process.env.RESEND_FROM_EMAIL || 'noreply@elderlycareuk.org';
 
-    if (!process.env.RESEND_API_KEY) {
-      return NextResponse.json({ skipped: true });
+    if (!resend) {
+      return NextResponse.json({ ok: true, skipped: 'RESEND_API_KEY not configured' });
     }
 
-    if (type === "NEW_APPLICATION") {
-      // 1. Send automated confirmation to applicant
-      await resend.emails.send({
-        from: "Elderlycare UK Recruitment <onboarding@resend.dev>",
-        to: applicantEmail,
-        subject: `Application Received: ${jobTitle} (${refId})`,
-        html: `
-          <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
-            <div style="background: #002664; color: #ffffff; padding: 24px;">
-              <h2 style="margin: 0;">Elderlycare UK</h2>
-              <p style="margin: 4px 0 0; font-size: 13px; color: #bfdbfe;">UK Health & Care Recruitment • CoS Sponsorship Division</p>
-            </div>
-            <div style="padding: 24px; color: #1e293b;">
-              <p>Dear <strong>${applicantName}</strong>,</p>
-              <p>Thank you for submitting your application for <strong>${jobTitle}</strong> in <strong>${location}</strong>.</p>
-              <div style="background: #f4f7fa; padding: 14px; border-left: 4px solid #005EB8; margin: 16px 0;">
-                <p style="margin: 0; font-size: 14px;"><strong>Application Reference:</strong> ${refId}</p>
-                <p style="margin: 4px 0 0; font-size: 14px;"><strong>Current Status:</strong> Automated Document Screening</p>
-                <p style="margin: 4px 0 0; font-size: 14px;"><strong>Visa Route:</strong> Certificate of Sponsorship (CoS) Eligible</p>
-              </div>
-              <p>You can log in to your <strong>Applicant Portal</strong> at any time using your email address to track document verification, interview scheduling, and CoS updates.</p>
-              <p style="margin-top: 24px; font-size: 13px; color: #64748b;">Kind regards,<br/><strong>Candidate Placement Team</strong><br/>Elderlycare UK • London, United Kingdom</p>
-            </div>
-          </div>
-        `,
-      });
+    let subject = 'Elderlycare UK Notification';
+    let html = '<p>New activity on Elderlycare UK.</p>';
 
-      // 2. Notify Admin
-      if (process.env.ADMIN_EMAIL) {
-        await resend.emails.send({
-          from: "Elderlycare UK System <onboarding@resend.dev>",
-          to: process.env.ADMIN_EMAIL,
-          subject: `[New Application] ${applicantName} - ${jobTitle} (${refId})`,
-          html: `<p><strong>${applicantName}</strong> (${applicantEmail}) applied for <strong>${jobTitle}</strong> (${location}).<br/>Ref ID: <strong>${refId}</strong>. Review documents in your Admin Dashboard.</p>`,
-        });
-      }
+    if (body.eventType === 'first_chat_message') {
+      subject = `New Live Support Chat – ${body.visitorLabel || body.sessionId}`;
+      html = `
+        <h2>New Visitor Live Support Message</h2>
+        <p><strong>Session:</strong> ${body.visitorLabel || body.sessionId}</p>
+        <p><strong>Message:</strong> ${body.text || ''}</p>
+        ${body.fileUrl ? `<p><strong>Attachment:</strong> <a href="${body.fileUrl}">${body.fileName || 'View File'}</a></p>` : ''}
+      `;
+    } else if (body.eventType === 'portal_created') {
+      subject = `Applicant Portal Account Created – ${body.email}`;
+      html = `
+        <h2>Applicant Created Portal Account</h2>
+        <p><strong>Email:</strong> ${body.email}</p>
+        <p><strong>Applicant Name:</strong> ${body.fullName || 'Applicant'}</p>
+      `;
+    } else {
+      subject = `New Job Application – ${body.fullName || 'Applicant'} (${body.role || 'Role'})`;
+      html = `
+        <h2>New Job Application Submitted</h2>
+        <p><strong>Full Name:</strong> ${body.fullName || ''}</p>
+        <p><strong>Email:</strong> ${body.email || ''}</p>
+        <p><strong>Phone / WhatsApp:</strong> ${body.phone || ''}</p>
+        <p><strong>Nationality:</strong> ${body.nationality || ''}</p>
+        <p><strong>Position:</strong> ${body.role || ''}</p>
+        <p><strong>CoS Requirement:</strong> ${body.requiresCoS || ''}</p>
+      `;
     }
 
-    return NextResponse.json({ success: true });
-  } catch (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    await resend.emails.send({
+      from: fromEmail,
+      to: toEmail,
+      subject,
+      html,
+    });
+
+    return NextResponse.json({ ok: true });
+  } catch (err) {
+    return NextResponse.json(
+      { ok: false, error: err?.message || 'Failed to send notification email' },
+      { status: 500 }
+    );
   }
 }
