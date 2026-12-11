@@ -10,7 +10,7 @@ import {
   signOut,
 } from 'firebase/auth';
 import { ref, get, onValue, update } from 'firebase/database';
-import { auth, db, formatFirebaseError } from '@/lib/firebase';
+import { auth, db } from '@/lib/firebase';
 import {
   Eye,
   EyeOff,
@@ -24,8 +24,18 @@ import {
   LogOut,
   Loader2,
   ArrowRight,
-  Lock,
 } from 'lucide-react';
+
+const MSG_NO_APPLICATION =
+  'No application found for this email yet. Please submit a job application first before creating or accessing your portal account.';
+const MSG_NO_PASSWORD_YET =
+  "We found your application, but you haven't set up a portal password yet. Please switch to 'Create Account' using the same email.";
+const MSG_WRONG_PASSWORD =
+  'Incorrect password for this application email. Please check your password and try again.';
+const MSG_ACCOUNT_EXISTS =
+  "A portal account already exists for this email. Please switch to 'Sign In' to view your dashboard.";
+const MSG_TEMPORARY_ISSUE =
+  "We couldn't verify your application right now. Please try again in a moment or message 24/7 Live Support.";
 
 function PortalContent() {
   const searchParams = useSearchParams();
@@ -104,7 +114,6 @@ function PortalContent() {
             setAppLoading(false);
           });
         } else {
-          // Fallback scan by email if index was not found
           const allSnap = await get(ref(db, 'applications'));
           const allVal = allSnap.val() || {};
           const matchEntry = Object.entries(allVal).find(
@@ -139,11 +148,11 @@ function PortalContent() {
     const normalizedEmail = email.trim().toLowerCase();
 
     if (!normalizedEmail) {
-      setAuthError('Please enter the email address you used on your job application.');
+      setAuthError(MSG_NO_APPLICATION);
       return;
     }
     if (password.length < 6) {
-      setAuthError('Please create a password with at least 6 characters.');
+      setAuthError('Please choose a password with at least 6 characters.');
       return;
     }
     if (password !== confirmPassword) {
@@ -153,22 +162,52 @@ function PortalContent() {
 
     setAuthSubmitting(true);
     try {
-      // Enforce rule: Applicant can ONLY create a portal account AFTER submitting a job application with this email
       const emailKey = normalizedEmail.replace(/\./g, ',');
       const idxSnap = await get(ref(db, `applicantIndex/${emailKey}`));
       if (!idxSnap.exists()) {
         setAuthSubmitting(false);
-        setAuthError(
-          'No submitted job application was found for this email address. Please submit your job application first using this email before creating your portal account.'
-        );
+        setAuthError(MSG_NO_APPLICATION);
         return;
       }
 
+      const idxData = idxSnap.val();
       await createUserWithEmailAndPassword(auth, normalizedEmail, password);
+
+      await update(ref(db, `applicantIndex/${emailKey}`), {
+        portalAccountCreated: true,
+        portalCreatedAt: Date.now(),
+      });
+
+      try {
+        await fetch('/api/notify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            eventType: 'portal_created',
+            email: normalizedEmail,
+            fullName: idxData?.fullName || 'Applicant',
+          }),
+        });
+      } catch {
+        // Non-blocking notification
+      }
+
       localStorage.removeItem('ecuk_pending_portal_registration');
       setSetupBanner(false);
     } catch (err) {
-      setAuthError(formatFirebaseError(err));
+      const code = err?.code || err?.message || '';
+      if (code.includes('auth/email-already-in-use')) {
+        setAuthError(MSG_ACCOUNT_EXISTS);
+      } else if (
+        code.includes('PERMISSION_DENIED') ||
+        code.includes('permission_denied') ||
+        code.includes('network-request-failed') ||
+        code.includes('unavailable')
+      ) {
+        setAuthError(MSG_TEMPORARY_ISSUE);
+      } else {
+        setAuthError(MSG_TEMPORARY_ISSUE);
+      }
     } finally {
       setAuthSubmitting(false);
     }
@@ -178,15 +217,51 @@ function PortalContent() {
     e.preventDefault();
     setAuthError('');
     const normalizedEmail = email.trim().toLowerCase();
-    if (!normalizedEmail || !password) {
-      setAuthError('Please enter your application email address and password.');
+    if (!normalizedEmail) {
+      setAuthError(MSG_NO_APPLICATION);
       return;
     }
+    if (!password) {
+      setAuthError(MSG_WRONG_PASSWORD);
+      return;
+    }
+
     setAuthSubmitting(true);
     try {
+      const emailKey = normalizedEmail.replace(/\./g, ',');
+      const idxSnap = await get(ref(db, `applicantIndex/${emailKey}`));
+      if (!idxSnap.exists()) {
+        setAuthSubmitting(false);
+        setAuthError(MSG_NO_APPLICATION);
+        return;
+      }
+
+      const idxData = idxSnap.val();
       await signInWithEmailAndPassword(auth, normalizedEmail, password);
     } catch (err) {
-      setAuthError(formatFirebaseError(err));
+      const code = err?.code || err?.message || '';
+      const emailKey = normalizedEmail.replace(/\./g, ',');
+      let idxData = null;
+      try {
+        const snap = await get(ref(db, `applicantIndex/${emailKey}`));
+        idxData = snap.val();
+      } catch {
+        idxData = null;
+      }
+
+      if (code.includes('auth/user-not-found')) {
+        setAuthError(MSG_NO_PASSWORD_YET);
+      } else if (code.includes('auth/wrong-password')) {
+        setAuthError(MSG_WRONG_PASSWORD);
+      } else if (code.includes('auth/invalid-credential')) {
+        if (idxData && !idxData.portalAccountCreated) {
+          setAuthError(MSG_NO_PASSWORD_YET);
+        } else {
+          setAuthError(MSG_WRONG_PASSWORD);
+        }
+      } else {
+        setAuthError(MSG_TEMPORARY_ISSUE);
+      }
     } finally {
       setAuthSubmitting(false);
     }
@@ -211,7 +286,7 @@ function PortalContent() {
       });
       const data = await res.json();
       if (!res.ok || !data.secure_url) {
-        throw new Error(data?.error?.message || 'Camera photo upload failed.');
+        throw new Error(data?.error?.message || MSG_TEMPORARY_ISSUE);
       }
 
       await update(ref(db, `applications/${application.applicationId}`), {
@@ -219,8 +294,8 @@ function PortalContent() {
         profilePhotoUpdatedAt: Date.now(),
       });
       setPhotoMessage('Live camera profile photo updated.');
-    } catch (err) {
-      setPhotoMessage(formatFirebaseError(err));
+    } catch {
+      setPhotoMessage(MSG_TEMPORARY_ISSUE);
     } finally {
       setPhotoUploading(false);
       if (cameraInputRef.current) cameraInputRef.current.value = '';
@@ -297,7 +372,7 @@ function PortalContent() {
             {authError && (
               <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-base text-red-800 font-medium space-y-2">
                 <p>{authError}</p>
-                {authError.includes('submit your job application first') && (
+                {authError === MSG_NO_APPLICATION && (
                   <Link
                     href="/apply"
                     className="inline-flex items-center gap-1.5 text-blue-800 font-bold underline"
@@ -416,7 +491,6 @@ function PortalContent() {
   return (
     <div className="py-10 sm:py-14">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
-        {/* Top Welcome & Sign Out */}
         <div className="bg-blue-950 text-white rounded-3xl p-7 sm:p-9 flex flex-col md:flex-row md:items-center justify-between gap-6 shadow-xl">
           <div className="flex items-center gap-5">
             <div className="w-20 h-20 rounded-2xl bg-blue-800 border-2 border-blue-400/50 overflow-hidden flex items-center justify-center shrink-0">
@@ -470,9 +544,7 @@ function PortalContent() {
           </div>
         ) : (
           <div className="grid lg:grid-cols-12 gap-8">
-            {/* Left Column: Status, Notifications, and £120 CoS Payment Section */}
             <div className="lg:col-span-7 space-y-8">
-              {/* Live Synced Application Status */}
               <div className="bg-white rounded-3xl border border-slate-200 p-7 shadow-sm space-y-5">
                 <div className="flex items-center justify-between gap-3">
                   <h2 className="text-2xl font-extrabold text-slate-950 flex items-center gap-2.5">
@@ -505,7 +577,6 @@ function PortalContent() {
                 </div>
               </div>
 
-              {/* Certificate of Sponsorship (CoS) Processing Fee Section (£120) */}
               <div className="bg-white rounded-3xl border-2 border-blue-700/20 p-7 shadow-md space-y-6">
                 <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-5">
                   <div>
@@ -560,7 +631,7 @@ function PortalContent() {
                   type="button"
                   onClick={() =>
                     setPaymentNotice(
-                      'The Elderlycare UK Payment Gateway is currently being finalised for your region. Please contact our 24/7 Live Support Desk via the chat button below if you need immediate payment instructions.'
+                      'The Elderlycare UK Payment Gateway is currently being finalised for your region. Please message 24/7 Live Support if you need immediate payment instructions.'
                     )
                   }
                   className="w-full py-4 px-6 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-lg font-bold shadow-md transition flex items-center justify-center gap-2.5"
@@ -571,9 +642,7 @@ function PortalContent() {
               </div>
             </div>
 
-            {/* Right Column: Live Camera Profile Photo & Submitted Details/Documents */}
             <div className="lg:col-span-5 space-y-8">
-              {/* Applicant Profile Photo (Direct Camera Capture Only) */}
               <div className="bg-white rounded-3xl border border-slate-200 p-7 shadow-sm space-y-5">
                 <h2 className="text-xl font-extrabold text-slate-950">
                   Applicant Identity Photo
@@ -596,7 +665,6 @@ function PortalContent() {
                     Capture a live photograph directly using your device camera for identity verification.
                   </p>
 
-                  {/* capture="user" forces direct camera capture without gallery browsing on mobile */}
                   <input
                     ref={cameraInputRef}
                     type="file"
@@ -631,7 +699,6 @@ function PortalContent() {
                 </div>
               </div>
 
-              {/* Submitted Personal Details */}
               <div className="bg-white rounded-3xl border border-slate-200 p-7 shadow-sm space-y-4">
                 <h2 className="text-xl font-extrabold text-slate-950">
                   Submitted Personal Details
@@ -664,7 +731,6 @@ function PortalContent() {
                 </dl>
               </div>
 
-              {/* Submitted Documents */}
               <div className="bg-white rounded-3xl border border-slate-200 p-7 shadow-sm space-y-4">
                 <h2 className="text-xl font-extrabold text-slate-950">
                   Submitted Documents
