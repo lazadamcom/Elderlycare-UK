@@ -1,62 +1,114 @@
-"use client";
+'use client';
 
-import { useState, useEffect } from "react";
-import { db } from "@/lib/firebase";
-import { ref, onValue, update, push } from "firebase/database";
+import { useState, useEffect } from 'react';
+import { ref, onValue, update, push, set } from 'firebase/database';
+import { db, formatFirebaseError } from '@/lib/firebase';
 import {
+  Eye,
+  EyeOff,
   FileText,
-  MessageSquare,
+  CheckCircle2,
+  XCircle,
+  Clock,
+  Award,
   Send,
   ShieldCheck,
-  ExternalLink,
-  CheckCircle2,
-} from "lucide-react";
+  UserCheck,
+  MessageSquare,
+} from 'lucide-react';
 
-const STAGE_OPTIONS = [
-  { stage: 1, label: "Application Received — Automated Screening" },
-  { stage: 2, label: "Document Verification in Progress" },
-  { stage: 3, label: "Employer / Care Home Matching" },
-  { stage: 4, label: "Interview Scheduled" },
-  { stage: 5, label: "CoS & Offer Issued" },
+const ADMIN_PASSCODE = process.env.NEXT_PUBLIC_ADMIN_PASSCODE || 'Elderlycare2026';
+
+const ADMIN_DECISIONS = [
+  {
+    label: 'Approve Application & Issue CoS Stage',
+    status: 'Approved – Proceed to CoS Processing (£120)',
+    cosFeeStatus: 'Action Required – £120 Due',
+    note: 'Congratulations! Your application and credentials have been approved by Elderlycare UK. Please complete the £120 Certificate of Sponsorship (CoS) Processing Fee in your portal to initiate sponsorship issuance.',
+    style: 'bg-emerald-600 hover:bg-emerald-700 text-white',
+    icon: CheckCircle2,
+  },
+  {
+    label: 'Shortlist for Clinical Interview',
+    status: 'Shortlisted – Clinical Interview Stage',
+    cosFeeStatus: 'Pending Interview / CoS Stage (£120)',
+    note: 'Your application has been shortlisted by our Senior Nursing Panel. Our recruitment coordinator will contact you shortly with your interview schedule.',
+    style: 'bg-blue-700 hover:bg-blue-800 text-white',
+    icon: UserCheck,
+  },
+  {
+    label: 'Confirm CoS Fee Paid & Issue Sponsorship',
+    status: 'CoS Fee Verified – Certificate of Sponsorship Issued',
+    cosFeeStatus: 'Paid & Verified (£120)',
+    note: 'Your £120 Certificate of Sponsorship (CoS) Processing Fee has been verified. Your official sponsorship documents are being finalised.',
+    style: 'bg-indigo-700 hover:bg-indigo-800 text-white',
+    icon: Award,
+  },
+  {
+    label: 'Request Additional Documents',
+    status: 'Action Required – Additional Documentation Needed',
+    cosFeeStatus: 'Pending Document Verification',
+    note: 'Please contact our 24/7 Support Chat to attach a clearer scan of your passport or nursing/care qualification.',
+    style: 'bg-amber-600 hover:bg-amber-700 text-white',
+    icon: Clock,
+  },
+  {
+    label: 'Decline Application',
+    status: 'Application Unsuccessful',
+    cosFeeStatus: 'Not Applicable',
+    note: 'Thank you for applying to Elderlycare UK. After careful review, we are unable to progress your application at this time.',
+    style: 'bg-red-600 hover:bg-red-700 text-white',
+    icon: XCircle,
+  },
 ];
 
-export default function AdminDeskPage() {
-  const [tab, setTab] = useState("applications"); // "applications" | "chats"
+export default function AdminDashboardPage() {
+  const [unlocked, setUnlocked] = useState(false);
+  const [passcode, setPasscode] = useState('');
+  const [showPasscode, setShowPasscode] = useState(false);
+  const [authError, setAuthError] = useState('');
+
+  const [tab, setTab] = useState('applications'); // 'applications' | 'chats'
   const [applications, setApplications] = useState([]);
-  const [chats, setChats] = useState([]);
-  const [selectedSessionId, setSelectedSessionId] = useState("");
-  const [chatMessages, setChatMessages] = useState([]);
-  const [replyText, setReplyText] = useState("");
-  const [statusBanner, setStatusBanner] = useState("");
+  const [selectedAppId, setSelectedAppId] = useState('');
+  const [actionFeedback, setActionFeedback] = useState('');
+
+  // Live Chat Admin State
+  const [chatSessions, setChatSessions] = useState([]);
+  const [activeChatId, setActiveChatId] = useState('');
+  const [activeMessages, setActiveMessages] = useState([]);
+  const [replyText, setReplyText] = useState('');
 
   useEffect(() => {
-    const appsRef = ref(db, "applications");
-    const unsubApps = onValue(appsRef, (snap) => {
-      const val = snap.val();
-      if (!val) {
-        setApplications([]);
-        return;
-      }
-      const list = Object.values(val);
-      list.sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
+    if (!unlocked) return;
+
+    const unsubApps = onValue(ref(db, 'applications'), (snap) => {
+      const val = snap.val() || {};
+      const list = Object.entries(val)
+        .map(([id, item]) => ({ applicationId: id, ...item }))
+        .sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
       setApplications(list);
+      if (!selectedAppId && list.length > 0) {
+        setSelectedAppId(list[0].applicationId);
+      }
     });
 
-    const chatsRef = ref(db, "chats");
-    const unsubChats = onValue(chatsRef, (snap) => {
-      const val = snap.val();
-      if (!val) {
-        setChats([]);
-        return;
-      }
-      const list = Object.entries(val).map(([sessionId, obj]) => ({
-        sessionId,
-        ...(obj.meta || {}),
-      }));
-      list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-      setChats(list);
-      if (!selectedSessionId && list.length > 0) {
-        setSelectedSessionId(list[0].sessionId);
+    const unsubChats = onValue(ref(db, 'chats'), (snap) => {
+      const val = snap.val() || {};
+      const sessions = Object.entries(val)
+        .map(([sid, data]) => ({
+          sessionId: sid,
+          meta: data.meta || { sessionId: sid, visitorLabel: sid },
+          messages: data.messages
+            ? Object.entries(data.messages)
+                .map(([mid, m]) => ({ id: mid, ...m }))
+                .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+            : [],
+        }))
+        .sort((a, b) => (b.meta?.updatedAt || 0) - (a.meta?.updatedAt || 0));
+      setChatSessions(sessions);
+      if (!activeChatId && sessions.length > 0) {
+        setActiveChatId(sessions[0].sessionId);
       }
     });
 
@@ -64,340 +116,389 @@ export default function AdminDeskPage() {
       unsubApps();
       unsubChats();
     };
-  }, [selectedSessionId]);
+  }, [unlocked, selectedAppId, activeChatId]);
 
   useEffect(() => {
-    if (!selectedSessionId) {
-      setChatMessages([]);
-      return;
-    }
-    const msgRef = ref(db, `chats/${selectedSessionId}/messages`);
-    const unsub = onValue(msgRef, (snap) => {
-      const val = snap.val();
-      if (!val) {
-        setChatMessages([]);
-        return;
-      }
-      const list = Object.entries(val).map(([id, m]) => ({ id, ...m }));
-      list.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
-      setChatMessages(list);
-    });
-    return () => unsub();
-  }, [selectedSessionId]);
+    const found = chatSessions.find((s) => s.sessionId === activeChatId);
+    setActiveMessages(found?.messages || []);
+  }, [chatSessions, activeChatId]);
 
-  const handleUpdateApplication = async (app, nextStage, nextNote) => {
-    const stageObj =
-      STAGE_OPTIONS.find((s) => s.stage === Number(nextStage)) || STAGE_OPTIONS[0];
-    const patch = {
-      statusStage: stageObj.stage,
-      statusLabel: stageObj.label,
-      adminNote: nextNote,
-      updatedAt: Date.now(),
-    };
-
-    if (app.id) {
-      await update(ref(db, `applications/${app.id}`), patch);
-    }
-    if (app.email && app.id) {
-      const emailKey = app.email.trim().toLowerCase().replace(/[^a-z0-9]/g, "_");
-      await update(ref(db, `applicantRecords/${emailKey}/${app.id}`), patch);
-    }
-
-    setStatusBanner(`Updated ${app.refId} (${app.fullName}) to "${stageObj.label}".`);
-  };
-
-  const handleSendAdminReply = async (e) => {
+  const handleUnlock = (e) => {
     e.preventDefault();
-    if (!replyText.trim() || !selectedSessionId) return;
-    const activeChat = chats.find((c) => c.sessionId === selectedSessionId);
-    const agentName = activeChat?.agent?.name || "Elderlycare UK Advisor";
-
-    await push(ref(db, `chats/${selectedSessionId}/messages`), {
-      sender: "agent",
-      agentName,
-      text: replyText.trim(),
-      timestamp: Date.now(),
-    });
-
-    await update(ref(db, `chats/${selectedSessionId}/meta`), {
-      lastMessage: replyText.trim(),
-      updatedAt: Date.now(),
-      unreadAdmin: false,
-    });
-
-    setReplyText("");
+    if (passcode === ADMIN_PASSCODE) {
+      setUnlocked(true);
+      setAuthError('');
+    } else {
+      setAuthError('Invalid Admin Review Desk passcode.');
+    }
   };
 
-  return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-      {/* Header */}
-      <div className="bg-[#002664] text-white rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow">
-        <div>
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-200">
-            <ShieldCheck className="w-4 h-4 text-emerald-300" /> Elderlycare UK Operations Console
-          </span>
-          <h1 className="text-2xl font-bold mt-1">
-            Application Review, Documents & 24/7 Live Chat Desk
-          </h1>
-          <p className="text-xs sm:text-sm text-sky-100 mt-1">
-            Review applicant documents, resolve application issues, update status stages, and reply to visitors in real time.
-          </p>
-        </div>
+  const applyDecision = async (appId, decision) => {
+    setActionFeedback('');
+    try {
+      await update(ref(db, `applications/${appId}`), {
+        status: decision.status,
+        cosFeeStatus: decision.cosFeeStatus,
+        adminNote: decision.note,
+        lastUpdatedByAdminAt: Date.now(),
+      });
+      setActionFeedback(`Updated applicant portal status to: "${decision.status}"`);
+    } catch (err) {
+      setActionFeedback(formatFirebaseError(err));
+    }
+  };
 
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={() => setTab("applications")}
-            className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition ${
-              tab === "applications"
-                ? "bg-white text-[#002664]"
-                : "bg-white/15 text-white hover:bg-white/25"
-            }`}
-          >
-            Applications ({applications.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("chats")}
-            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition ${
-              tab === "chats"
-                ? "bg-white text-[#002664]"
-                : "bg-white/15 text-white hover:bg-white/25"
-            }`}
-          >
-            <MessageSquare className="w-4 h-4" /> Live Chats ({chats.length})
-          </button>
-        </div>
-      </div>
+  const handleAdminReply = async (e) => {
+    e.preventDefault();
+    if (!replyText.trim() || !activeChatId) return;
+    const msg = replyText.trim();
+    setReplyText('');
+    const now = Date.now();
+    await push(ref(db, `chats/${activeChatId}/messages`), {
+      sender: 'admin',
+      text: msg,
+      createdAt: now,
+    });
+    await set(ref(db, `chats/${activeChatId}/meta/updatedAt`), now);
+  };
 
-      {statusBanner && (
-        <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs sm:text-sm font-semibold text-emerald-900 flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 text-emerald-700" /> {statusBanner}
-        </div>
-      )}
-
-      {/* APPLICATIONS TAB */}
-      {tab === "applications" && (
-        <div className="space-y-4">
-          {applications.length === 0 ? (
-            <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-600">
-              No candidate applications submitted yet.
-            </div>
-          ) : (
-            applications.map((app) => (
-              <ApplicationAdminCard
-                key={app.id || app.refId}
-                app={app}
-                onSave={handleUpdateApplication}
-              />
-            ))
-          )}
-        </div>
-      )}
-
-      {/* LIVE CHATS TAB */}
-      {tab === "chats" && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-          {/* Session List */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2 max-h-[560px] overflow-y-auto">
-            <h2 className="font-bold text-sm text-[#002664] px-2 pb-2 border-b border-slate-100">
-              Active Visitor & Applicant Chats
-            </h2>
-            {chats.length === 0 ? (
-              <p className="text-xs text-slate-500 p-2">No live chat sessions yet.</p>
-            ) : (
-              chats.map((c) => (
-                <button
-                  key={c.sessionId}
-                  type="button"
-                  onClick={() => setSelectedSessionId(c.sessionId)}
-                  className={`w-full text-left p-3 rounded-xl border transition ${
-                    selectedSessionId === c.sessionId
-                      ? "bg-[#E8F1FA] border-[#005EB8]"
-                      : "bg-white border-slate-200 hover:bg-slate-50"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-xs text-[#002664] truncate">
-                      {c.visitorName || "Visitor"}
-                    </span>
-                    {c.unreadAdmin && (
-                      <span className="text-[10px] font-bold bg-emerald-600 text-white px-2 py-0.5 rounded-full">
-                        New
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-slate-500 truncate mt-0.5">
-                    Agent: {c.agent?.name || "Pending Handoff"}
-                  </p>
-                  <p className="text-xs text-slate-700 truncate mt-1">
-                    {c.lastMessage || "Started chat"}
-                  </p>
-                </button>
-              ))
-            )}
+  if (!unlocked) {
+    return (
+      <div className="py-16 px-4">
+        <div className="max-w-md mx-auto bg-white rounded-3xl border border-slate-200 p-8 shadow-xl space-y-6">
+          <div className="space-y-2">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-100 text-blue-900 text-sm font-bold">
+              <ShieldCheck className="w-4 h-4" />
+              <span>Admin Review Desk</span>
+            </span>
+            <h1 className="text-2xl font-extrabold text-slate-950">Administrator Sign In</h1>
+            <p className="text-base text-slate-600">
+              Enter your Admin Desk passcode to review applications, verify documents, and synchronise applicant portal statuses.
+            </p>
           </div>
 
-          {/* Chat Thread & Reply Box */}
-          <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 flex flex-col h-[560px] overflow-hidden">
-            <div className="bg-[#F4F7FA] px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-              <div>
-                <p className="font-bold text-sm text-[#002664]">
-                  {chats.find((c) => c.sessionId === selectedSessionId)?.visitorName ||
-                    "Select a chat session"}
-                </p>
-                <p className="text-[11px] text-slate-500">
-                  Assigned Specialist:{" "}
-                  {chats.find((c) => c.sessionId === selectedSessionId)?.agent?.name ||
-                    "Elderlycare UK Support"}
-                </p>
-              </div>
+          {authError && (
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-base text-red-700 font-medium">
+              {authError}
             </div>
+          )}
 
-            <div className="flex-1 p-4 overflow-y-auto space-y-3 bg-[#F4F7FA]">
-              {chatMessages.map((m) => (
-                <div
-                  key={m.id}
-                  className={`max-w-[80%] flex flex-col ${
-                    m.sender === "agent"
-                      ? "ml-auto items-end"
-                      : "mr-auto items-start"
-                  }`}
-                >
-                  <span className="text-[10px] font-semibold text-slate-500 mb-0.5">
-                    {m.sender === "agent"
-                      ? `You (${m.agentName || "Agent"})`
-                      : m.visitorName || "Visitor"}
-                  </span>
-                  <div
-                    className={`px-3.5 py-2 rounded-2xl text-xs sm:text-sm ${
-                      m.sender === "agent"
-                        ? "bg-[#002664] text-white rounded-br-sm"
-                        : "bg-white text-slate-800 border border-slate-200 rounded-bl-sm"
-                    }`}
-                  >
-                    {m.text}
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <form
-              onSubmit={handleSendAdminReply}
-              className="p-3 bg-white border-t border-slate-200 flex gap-2"
-            >
+          <form onSubmit={handleUnlock} className="space-y-4">
+            <div className="relative">
               <input
-                type="text"
-                value={replyText}
-                onChange={(e) => setReplyText(e.target.value)}
-                placeholder="Write a reply as the assigned Elderlycare UK specialist..."
-                className="flex-1 rounded-xl border border-slate-300 px-3.5 py-2 text-sm focus:border-[#005EB8] focus:outline-none"
+                type={showPasscode ? 'text' : 'password'}
+                value={passcode}
+                onChange={(e) => setPasscode(e.target.value)}
+                placeholder="Enter Admin Passcode"
+                className="w-full pl-4 pr-12 py-3.5 rounded-xl border border-slate-300 text-base text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
               <button
-                type="submit"
-                disabled={!selectedSessionId || !replyText.trim()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#005EB8] hover:bg-[#002664] disabled:opacity-40 text-white text-sm font-semibold transition"
+                type="button"
+                onClick={() => setShowPasscode((p) => !p)}
+                aria-label={showPasscode ? 'Hide passcode' : 'Show passcode'}
+                className="absolute right-3.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-500"
               >
-                <Send className="w-4 h-4" /> Reply
+                {showPasscode ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
               </button>
-            </form>
-          </div>
+            </div>
+            <button
+              type="submit"
+              className="w-full py-4 rounded-xl bg-blue-800 hover:bg-blue-900 text-white text-lg font-bold transition"
+            >
+              Access Admin Dashboard
+            </button>
+          </form>
         </div>
-      )}
-    </div>
-  );
-}
+      </div>
+    );
+  }
 
-function ApplicationAdminCard({ app, onSave }) {
-  const [stage, setStage] = useState(app.statusStage || 1);
-  const [note, setNote] = useState(app.adminNote || "");
-
-  const docEntries = Object.entries(app.documents || {});
+  const selectedApp = applications.find((a) => a.applicationId === selectedAppId) || applications[0];
 
   return (
-    <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 border-b border-slate-100 pb-3">
-        <div>
-          <span className="text-xs font-bold text-[#005EB8]">{app.refId}</span>
-          <h3 className="text-base sm:text-lg font-bold text-[#002664]">
-            {app.fullName} — <span className="font-semibold">{app.jobTitle}</span>
-          </h3>
-          <p className="text-xs text-slate-600">
-            Email: <strong>{app.email}</strong> • Phone: {app.phone || "N/A"} • Nationality:{" "}
-            {app.nationality || "N/A"} • Employment: {app.currentEmployment || "N/A"}
-          </p>
-        </div>
-        <span className="px-3 py-1 rounded-full bg-[#E8F1FA] text-[#002664] text-xs font-bold self-start">
-          CoS Needed: {app.cosRequired ? "Yes" : "No"} • Exp: {app.experienceYears}
-        </span>
-      </div>
-
-      {/* Uploaded Documents */}
-      <div>
-        <p className="text-xs font-bold text-slate-700 mb-2">
-          Uploaded Documents ({docEntries.length})
-        </p>
-        {docEntries.length === 0 ? (
-          <p className="text-xs text-slate-500">No documents uploaded yet.</p>
-        ) : (
-          <div className="flex flex-wrap gap-2">
-            {docEntries.map(([key, file]) => (
-              <a
-                key={key}
-                href={file.url}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F4F7FA] border border-slate-300 hover:border-[#005EB8] text-xs font-semibold text-[#002664]"
-              >
-                <FileText className="w-3.5 h-3.5 text-[#005EB8]" />
-                <span className="capitalize">{key}:</span> {file.name || "Document"}
-                <ExternalLink className="w-3 h-3" />
-              </a>
-            ))}
+    <div className="py-10 sm:py-14">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h1 className="text-3xl font-extrabold text-slate-950">
+              Elderlycare UK Admin Management Desk
+            </h1>
+            <p className="text-base text-slate-600">
+              Actions taken here immediately update the applicant&apos;s personal portal dashboard.
+            </p>
           </div>
-        )}
-      </div>
 
-      {/* Stage & Issue Resolution Note Controls */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2">
-        <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1">
-            Update Status Stage
-          </label>
-          <select
-            value={stage}
-            onChange={(e) => setStage(Number(e.target.value))}
-            className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm bg-white"
-          >
-            {STAGE_OPTIONS.map((opt) => (
-              <option key={opt.stage} value={opt.stage}>
-                {opt.stage}. {opt.label}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="md:col-span-2">
-          <label className="block text-xs font-semibold text-slate-700 mb-1">
-            Admin Guidance / Issue Resolution Note (Visible in Applicant Portal)
-          </label>
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="e.g. Please re-upload a clearer passport scan, or CoS review underway..."
-              className="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm"
-            />
+          <div className="flex gap-2 bg-white p-1.5 rounded-xl border border-slate-200">
             <button
               type="button"
-              onClick={() => onSave(app, stage, note)}
-              className="px-4 py-2 rounded-xl bg-[#002664] hover:bg-[#005EB8] text-white text-xs sm:text-sm font-semibold transition shrink-0"
+              onClick={() => setTab('applications')}
+              className={`px-4 py-2.5 rounded-lg text-base font-bold transition ${
+                tab === 'applications' ? 'bg-blue-700 text-white' : 'text-slate-700'
+              }`}
             >
-              Update Candidate
+              Applications ({applications.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('chats')}
+              className={`px-4 py-2.5 rounded-lg text-base font-bold transition flex items-center gap-2 ${
+                tab === 'chats' ? 'bg-blue-700 text-white' : 'text-slate-700'
+              }`}
+            >
+              <MessageSquare className="w-4 h-4" />
+              <span>Live Support ({chatSessions.length})</span>
             </button>
           </div>
         </div>
+
+        {tab === 'applications' ? (
+          <div className="grid lg:grid-cols-12 gap-8">
+            {/* Applicant List */}
+            <div className="lg:col-span-4 space-y-3">
+              {applications.length === 0 ? (
+                <div className="bg-white p-6 rounded-2xl border border-slate-200 text-base text-slate-600">
+                  No applications submitted yet.
+                </div>
+              ) : (
+                applications.map((app) => {
+                  const active = selectedApp?.applicationId === app.applicationId;
+                  return (
+                    <button
+                      key={app.applicationId}
+                      type="button"
+                      onClick={() => {
+                        setSelectedAppId(app.applicationId);
+                        setActionFeedback('');
+                      }}
+                      className={`w-full text-left p-5 rounded-2xl border transition ${
+                        active
+                          ? 'bg-blue-900 text-white border-blue-900 shadow-md'
+                          : 'bg-white text-slate-900 border-slate-200 hover:border-blue-400'
+                      }`}
+                    >
+                      <p className="text-lg font-extrabold">{app.fullName}</p>
+                      <p className={`text-sm mt-0.5 ${active ? 'text-blue-200' : 'text-slate-600'}`}>
+                        {app.role}
+                      </p>
+                      <span
+                        className={`inline-block mt-2.5 px-3 py-1 rounded-full text-xs font-bold ${
+                          active ? 'bg-white/15 text-white' : 'bg-blue-50 text-blue-900'
+                        }`}
+                      >
+                        {app.status}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Selected Applicant Details, Documents & Synchronised Action Buttons */}
+            <div className="lg:col-span-8">
+              {selectedApp && (
+                <div className="bg-white rounded-3xl border border-slate-200 p-7 sm:p-9 shadow-sm space-y-7">
+                  <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-5">
+                    <div className="flex items-center gap-4">
+                      {selectedApp.profilePhotoUrl && (
+                        <img
+                          src={selectedApp.profilePhotoUrl}
+                          alt={selectedApp.fullName}
+                          className="w-16 h-16 rounded-2xl object-cover border border-slate-300"
+                        />
+                      )}
+                      <div>
+                        <h2 className="text-2xl font-extrabold text-slate-950">
+                          {selectedApp.fullName}
+                        </h2>
+                        <p className="text-base text-slate-600">{selectedApp.email} · {selectedApp.phone}</p>
+                      </div>
+                    </div>
+                    <span className="px-4 py-1.5 rounded-full bg-blue-100 text-blue-950 text-sm font-bold">
+                      {selectedApp.status}
+                    </span>
+                  </div>
+
+                  {/* Full Application Details */}
+                  <div className="grid sm:grid-cols-2 gap-4 text-base bg-slate-50 p-5 rounded-2xl border border-slate-200">
+                    <div>
+                      <p className="text-sm text-slate-500 font-semibold">Position</p>
+                      <p className="font-bold text-slate-900">{selectedApp.role}</p>
+                    </div>
+                    <div>
+                      <p className="text-sm text-slate-500 font-semibold">Nationality / Residence</p>
+                      <p className="font-bold text-slate-900">{selectedApp.nationality}</p>
+                    </div>
+                    <div>
+                      <p className="text-sm text-slate-500 font-semibold">CoS Requirement</p>
+                      <p className="font-bold text-slate-900">{selectedApp.requiresCoS}</p>
+                    </div>
+                    <div>
+                      <p className="text-sm text-slate-500 font-semibold">Care Experience</p>
+                      <p className="font-bold text-slate-900">{selectedApp.careExperience}</p>
+                    </div>
+                    <div>
+                      <p className="text-sm text-slate-500 font-semibold">English Proficiency</p>
+                      <p className="font-bold text-slate-900">{selectedApp.englishProficiency}</p>
+                    </div>
+                    <div>
+                      <p className="text-sm text-slate-500 font-semibold">Employment Status</p>
+                      <p className="font-bold text-slate-900">{selectedApp.employmentStatus}</p>
+                    </div>
+                  </div>
+
+                  {/* Submitted Documents */}
+                  <div className="space-y-3">
+                    <h3 className="text-lg font-extrabold text-slate-950">Uploaded Documents</h3>
+                    <div className="grid sm:grid-cols-3 gap-3">
+                      {selectedApp.passportUrl && (
+                        <a
+                          href={selectedApp.passportUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="p-4 rounded-xl border border-slate-200 hover:border-blue-600 hover:bg-blue-50 flex items-center gap-2.5 text-base font-bold text-blue-900"
+                        >
+                          <FileText className="w-5 h-5 shrink-0" />
+                          <span>View Passport</span>
+                        </a>
+                      )}
+                      {selectedApp.cvUrl && (
+                        <a
+                          href={selectedApp.cvUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="p-4 rounded-xl border border-slate-200 hover:border-blue-600 hover:bg-blue-50 flex items-center gap-2.5 text-base font-bold text-blue-900"
+                        >
+                          <FileText className="w-5 h-5 shrink-0" />
+                          <span>View CV / Resume</span>
+                        </a>
+                      )}
+                      {selectedApp.qualificationUrl && (
+                        <a
+                          href={selectedApp.qualificationUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="p-4 rounded-xl border border-slate-200 hover:border-blue-600 hover:bg-blue-50 flex items-center gap-2.5 text-base font-bold text-blue-900"
+                        >
+                          <FileText className="w-5 h-5 shrink-0" />
+                          <span>View Certificate</span>
+                        </a>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Synchronised Admin Action Buttons */}
+                  <div className="space-y-4 pt-4 border-t border-slate-200">
+                    <h3 className="text-lg font-extrabold text-slate-950">
+                      Administrative Decision Actions (Auto-Syncs to Applicant Portal)
+                    </h3>
+
+                    {actionFeedback && (
+                      <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-base text-emerald-900 font-semibold">
+                        {actionFeedback}
+                      </div>
+                    )}
+
+                    <div className="grid sm:grid-cols-2 gap-3">
+                      {ADMIN_DECISIONS.map((dec) => {
+                        const Icon = dec.icon;
+                        return (
+                          <button
+                            key={dec.label}
+                            type="button"
+                            onClick={() => applyDecision(selectedApp.applicationId, dec)}
+                            className={`px-5 py-3.5 rounded-xl text-base font-bold transition flex items-center gap-2.5 ${dec.style}`}
+                          >
+                            <Icon className="w-5 h-5 shrink-0" />
+                            <span>{dec.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          /* Live Support Chat Admin Panel */
+          <div className="grid lg:grid-cols-12 gap-6 bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm min-h-[520px]">
+            <div className="lg:col-span-4 border-r border-slate-200 p-4 space-y-2 bg-slate-50">
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-500 px-2">
+                Active Visitor Threads
+              </p>
+              {chatSessions.length === 0 ? (
+                <p className="p-3 text-base text-slate-600">No support chats yet.</p>
+              ) : (
+                chatSessions.map((s) => (
+                  <button
+                    key={s.sessionId}
+                    type="button"
+                    onClick={() => setActiveChatId(s.sessionId)}
+                    className={`w-full text-left p-4 rounded-xl transition ${
+                      activeChatId === s.sessionId
+                        ? 'bg-blue-700 text-white'
+                        : 'bg-white border border-slate-200 text-slate-900 hover:bg-blue-50'
+                    }`}
+                  >
+                    <p className="font-bold text-base">{s.meta?.visitorLabel || s.sessionId}</p>
+                    <p className="text-sm opacity-80 truncate">{s.meta?.lastMessage || ''}</p>
+                  </button>
+                ))
+              )}
+            </div>
+
+            <div className="lg:col-span-8 flex flex-col justify-between p-5">
+              <div className="space-y-3 max-h-96 overflow-y-auto pr-2">
+                {activeMessages.map((m) => (
+                  <div
+                    key={m.id}
+                    className={`flex flex-col ${m.sender === 'admin' ? 'items-end' : 'items-start'}`}
+                  >
+                    <div
+                      className={`max-w-[80%] px-4 py-3 rounded-2xl text-base ${
+                        m.sender === 'admin'
+                          ? 'bg-blue-700 text-white'
+                          : 'bg-slate-100 text-slate-900'
+                      }`}
+                    >
+                      {m.text && <p>{m.text}</p>}
+                      {m.fileUrl && (
+                        <a
+                          href={m.fileUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="mt-1.5 inline-flex items-center gap-1.5 underline text-sm font-bold"
+                        >
+                          <FileText className="w-4 h-4" />
+                          <span>{m.fileName || 'View Attachment'}</span>
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {activeChatId && (
+                <form onSubmit={handleAdminReply} className="pt-4 border-t border-slate-200 flex gap-3">
+                  <input
+                    type="text"
+                    value={replyText}
+                    onChange={(e) => setReplyText(e.target.value)}
+                    placeholder="Reply to visitor..."
+                    className="flex-1 px-4 py-3 rounded-xl border border-slate-300 text-base"
+                  />
+                  <button
+                    type="submit"
+                    className="px-6 py-3 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-base font-bold flex items-center gap-2"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>Send</span>
+                  </button>
+                </form>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
