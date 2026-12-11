@@ -4,20 +4,15 @@ import { useState, useEffect } from 'react';
 import { ref, onValue, update, push, set } from 'firebase/database';
 import { db, formatFirebaseError } from '@/lib/firebase';
 import {
-  Eye,
-  EyeOff,
   FileText,
   CheckCircle2,
   XCircle,
   Clock,
   Award,
   Send,
-  ShieldCheck,
   UserCheck,
   MessageSquare,
 } from 'lucide-react';
-
-const ADMIN_PASSCODE = process.env.NEXT_PUBLIC_ADMIN_PASSCODE || 'Elderlycare2026';
 
 const ADMIN_DECISIONS = [
   {
@@ -48,7 +43,7 @@ const ADMIN_DECISIONS = [
     label: 'Request Additional Documents',
     status: 'Action Required – Additional Documentation Needed',
     cosFeeStatus: 'Pending Document Verification',
-    note: 'Please contact our 24/7 Support Chat to attach a clearer scan of your passport or nursing/care qualification.',
+    note: 'Please contact Live Support to attach a clearer scan of your passport or nursing/care qualification.',
     style: 'bg-amber-600 hover:bg-amber-700 text-white',
     icon: Clock,
   },
@@ -63,25 +58,17 @@ const ADMIN_DECISIONS = [
 ];
 
 export default function AdminDashboardPage() {
-  const [unlocked, setUnlocked] = useState(false);
-  const [passcode, setPasscode] = useState('');
-  const [showPasscode, setShowPasscode] = useState(false);
-  const [authError, setAuthError] = useState('');
-
-  const [tab, setTab] = useState('applications'); // 'applications' | 'chats'
+  const [tab, setTab] = useState('applications');
   const [applications, setApplications] = useState([]);
   const [selectedAppId, setSelectedAppId] = useState('');
   const [actionFeedback, setActionFeedback] = useState('');
 
-  // Live Chat Admin State
   const [chatSessions, setChatSessions] = useState([]);
   const [activeChatId, setActiveChatId] = useState('');
   const [activeMessages, setActiveMessages] = useState([]);
   const [replyText, setReplyText] = useState('');
 
   useEffect(() => {
-    if (!unlocked) return;
-
     const unsubApps = onValue(ref(db, 'applications'), (snap) => {
       const val = snap.val() || {};
       const list = Object.entries(val)
@@ -116,22 +103,12 @@ export default function AdminDashboardPage() {
       unsubApps();
       unsubChats();
     };
-  }, [unlocked, selectedAppId, activeChatId]);
+  }, [selectedAppId, activeChatId]);
 
   useEffect(() => {
     const found = chatSessions.find((s) => s.sessionId === activeChatId);
     setActiveMessages(found?.messages || []);
   }, [chatSessions, activeChatId]);
-
-  const handleUnlock = (e) => {
-    e.preventDefault();
-    if (passcode === ADMIN_PASSCODE) {
-      setUnlocked(true);
-      setAuthError('');
-    } else {
-      setAuthError('Invalid Admin Review Desk passcode.');
-    }
-  };
 
   const applyDecision = async (appId, decision) => {
     setActionFeedback('');
@@ -161,57 +138,6 @@ export default function AdminDashboardPage() {
     });
     await set(ref(db, `chats/${activeChatId}/meta/updatedAt`), now);
   };
-
-  if (!unlocked) {
-    return (
-      <div className="py-16 px-4">
-        <div className="max-w-md mx-auto bg-white rounded-3xl border border-slate-200 p-8 shadow-xl space-y-6">
-          <div className="space-y-2">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-100 text-blue-900 text-sm font-bold">
-              <ShieldCheck className="w-4 h-4" />
-              <span>Admin Review Desk</span>
-            </span>
-            <h1 className="text-2xl font-extrabold text-slate-950">Administrator Sign In</h1>
-            <p className="text-base text-slate-600">
-              Enter your Admin Desk passcode to review applications, verify documents, and synchronise applicant portal statuses.
-            </p>
-          </div>
-
-          {authError && (
-            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-base text-red-700 font-medium">
-              {authError}
-            </div>
-          )}
-
-          <form onSubmit={handleUnlock} className="space-y-4">
-            <div className="relative">
-              <input
-                type={showPasscode ? 'text' : 'password'}
-                value={passcode}
-                onChange={(e) => setPasscode(e.target.value)}
-                placeholder="Enter Admin Passcode"
-                className="w-full pl-4 pr-12 py-3.5 rounded-xl border border-slate-300 text-base text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPasscode((p) => !p)}
-                aria-label={showPasscode ? 'Hide passcode' : 'Show passcode'}
-                className="absolute right-3.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-500"
-              >
-                {showPasscode ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-              </button>
-            </div>
-            <button
-              type="submit"
-              className="w-full py-4 rounded-xl bg-blue-800 hover:bg-blue-900 text-white text-lg font-bold transition"
-            >
-              Access Admin Dashboard
-            </button>
-          </form>
-        </div>
-      </div>
-    );
-  }
 
   const selectedApp = applications.find((a) => a.applicationId === selectedAppId) || applications[0];
 
@@ -253,7 +179,6 @@ export default function AdminDashboardPage() {
 
         {tab === 'applications' ? (
           <div className="grid lg:grid-cols-12 gap-8">
-            {/* Applicant List */}
             <div className="lg:col-span-4 space-y-3">
               {applications.length === 0 ? (
                 <div className="bg-white p-6 rounded-2xl border border-slate-200 text-base text-slate-600">
@@ -293,7 +218,6 @@ export default function AdminDashboardPage() {
               )}
             </div>
 
-            {/* Selected Applicant Details, Documents & Synchronised Action Buttons */}
             <div className="lg:col-span-8">
               {selectedApp && (
                 <div className="bg-white rounded-3xl border border-slate-200 p-7 sm:p-9 shadow-sm space-y-7">
@@ -310,7 +234,9 @@ export default function AdminDashboardPage() {
                         <h2 className="text-2xl font-extrabold text-slate-950">
                           {selectedApp.fullName}
                         </h2>
-                        <p className="text-base text-slate-600">{selectedApp.email} · {selectedApp.phone}</p>
+                        <p className="text-base text-slate-600">
+                          {selectedApp.email} · {selectedApp.phone}
+                        </p>
                       </div>
                     </div>
                     <span className="px-4 py-1.5 rounded-full bg-blue-100 text-blue-950 text-sm font-bold">
@@ -318,7 +244,6 @@ export default function AdminDashboardPage() {
                     </span>
                   </div>
 
-                  {/* Full Application Details */}
                   <div className="grid sm:grid-cols-2 gap-4 text-base bg-slate-50 p-5 rounded-2xl border border-slate-200">
                     <div>
                       <p className="text-sm text-slate-500 font-semibold">Position</p>
@@ -346,7 +271,6 @@ export default function AdminDashboardPage() {
                     </div>
                   </div>
 
-                  {/* Submitted Documents */}
                   <div className="space-y-3">
                     <h3 className="text-lg font-extrabold text-slate-950">Uploaded Documents</h3>
                     <div className="grid sm:grid-cols-3 gap-3">
@@ -386,7 +310,6 @@ export default function AdminDashboardPage() {
                     </div>
                   </div>
 
-                  {/* Synchronised Admin Action Buttons */}
                   <div className="space-y-4 pt-4 border-t border-slate-200">
                     <h3 className="text-lg font-extrabold text-slate-950">
                       Administrative Decision Actions (Auto-Syncs to Applicant Portal)
@@ -420,7 +343,6 @@ export default function AdminDashboardPage() {
             </div>
           </div>
         ) : (
-          /* Live Support Chat Admin Panel */
           <div className="grid lg:grid-cols-12 gap-6 bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm min-h-[520px]">
             <div className="lg:col-span-4 border-r border-slate-200 p-4 space-y-2 bg-slate-50">
               <p className="text-xs font-bold uppercase tracking-wider text-slate-500 px-2">
@@ -489,7 +411,7 @@ export default function AdminDashboardPage() {
                   />
                   <button
                     type="submit"
-                    className="px-6 py-3 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-base font-bold flex items-center gap-2"
+                    className="px-6 py-3 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-base font-bold flex items-center gap-2 shrink-0"
                   >
                     <Send className="w-4 h-4" />
                     <span>Send</span>
