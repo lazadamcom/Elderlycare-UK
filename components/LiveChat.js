@@ -1,9 +1,10 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
+import Link from 'next/link';
 import { ref, push, onValue, set } from 'firebase/database';
 import { db, formatFirebaseError } from '@/lib/firebase';
-import { MessageCircle, X, Send, Paperclip, FileText, Loader2 } from 'lucide-react';
+import { MessageCircle, X, Send, Paperclip, FileText, Loader2, Maximize2 } from 'lucide-react';
 
 export default function LiveChat() {
   const [open, setOpen] = useState(false);
@@ -64,13 +65,17 @@ export default function LiveChat() {
     setErrorMsg('');
     setSending(true);
     try {
+      const isFirstMessage = messages.filter((m) => m.sender === 'visitor').length === 0;
       const now = Date.now();
+      const visitorLabel = `Visitor ${sessionId.slice(-5).toUpperCase()}`;
+
       await set(ref(db, `chats/${sessionId}/meta`), {
         sessionId,
-        visitorLabel: `Visitor ${sessionId.slice(-5).toUpperCase()}`,
-        lastMessage: payload.text || payload.fileName || 'Attachment sent',
+        visitorLabel,
+        lastMessage: payload.text || payload.fileName || 'Attachment',
         updatedAt: now,
       });
+
       await push(ref(db, `chats/${sessionId}/messages`), {
         sender: 'visitor',
         text: payload.text || '',
@@ -78,6 +83,26 @@ export default function LiveChat() {
         fileName: payload.fileName || '',
         createdAt: now,
       });
+
+      if (isFirstMessage) {
+        try {
+          await fetch('/api/notify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              eventType: 'first_chat_message',
+              sessionId,
+              visitorLabel,
+              text: payload.text || '',
+              fileUrl: payload.fileUrl || '',
+              fileName: payload.fileName || '',
+            }),
+          });
+        } catch {
+          // Non-blocking notification
+        }
+      }
+
       setText('');
     } catch (err) {
       setErrorMsg(formatFirebaseError(err));
@@ -88,13 +113,13 @@ export default function LiveChat() {
 
   const handleTextSubmit = async (e) => {
     e.preventDefault();
-    if (!text.trim() || sending) return;
+    if (!text.trim() || sending || uploading) return;
     await sendMessage({ text: text.trim() });
   };
 
   const handleFileAttach = async (e) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || sending || uploading) return;
     setErrorMsg('');
     setUploading(true);
     try {
@@ -113,7 +138,7 @@ export default function LiveChat() {
         throw new Error(data?.error?.message || 'File upload failed. Please try again.');
       }
       await sendMessage({
-        text: text.trim() || `Attached file: ${file.name}`,
+        text: text.trim() || file.name,
         fileUrl: data.secure_url,
         fileName: file.name,
       });
@@ -126,45 +151,42 @@ export default function LiveChat() {
   };
 
   return (
-    <div className="fixed bottom-5 right-5 z-50">
+    <div className="fixed bottom-4 right-4 z-50">
       {!open ? (
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="flex items-center gap-3 px-5 py-3.5 rounded-full bg-blue-700 hover:bg-blue-800 text-white shadow-xl border border-blue-500 transition"
+          className="flex items-center gap-2.5 px-4 py-3 rounded-full bg-blue-700 hover:bg-blue-800 text-white shadow-xl border border-blue-500 transition"
         >
-          <span className="relative flex h-3 w-3">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-300 opacity-75" />
-            <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-400" />
-          </span>
-          <MessageCircle className="w-6 h-6" />
-          <span className="text-base font-bold">24/7 Live Support</span>
+          <MessageCircle className="w-5 h-5" />
+          <span className="text-base font-bold">Live Support</span>
         </button>
       ) : (
-        <div className="w-[92vw] max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col h-[520px]">
-          <div className="bg-blue-900 text-white px-5 py-4 flex items-center justify-between">
-            <div>
-              <p className="text-base font-bold">Elderlycare UK Recruitment Desk</p>
-              <p className="text-sm text-blue-200 flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block" />
-                Online · Instant Support & Document Desk
-              </p>
+        <div className="w-[94vw] max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col h-[480px]">
+          <div className="bg-blue-900 text-white px-4 py-3.5 flex items-center justify-between gap-2">
+            <span className="text-base font-bold">Live Support</span>
+            <div className="flex items-center gap-1">
+              <Link
+                href="/support"
+                onClick={() => setOpen(false)}
+                title="Open full page"
+                aria-label="Open full page"
+                className="p-2 rounded-lg hover:bg-blue-800 text-white"
+              >
+                <Maximize2 className="w-4 h-4" />
+              </Link>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                aria-label="Close chat"
+                className="p-2 rounded-lg hover:bg-blue-800 text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              aria-label="Close support chat"
-              className="p-2 rounded-lg hover:bg-blue-800 text-white"
-            >
-              <X className="w-5 h-5" />
-            </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50">
-            <div className="bg-white border border-blue-100 rounded-2xl p-3.5 text-base text-slate-800 shadow-sm">
-              Welcome to <strong>Elderlycare UK</strong>. Ask any question about vacancies, Certificate of Sponsorship (CoS), or attach documents directly below.
-            </div>
-
+          <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5 bg-slate-50">
             {messages.map((m) => {
               const isVisitor = m.sender === 'visitor';
               return (
@@ -173,7 +195,7 @@ export default function LiveChat() {
                   className={`flex flex-col ${isVisitor ? 'items-end' : 'items-start'}`}
                 >
                   <div
-                    className={`max-w-[85%] rounded-2xl px-4 py-3 text-base shadow-sm ${
+                    className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-base shadow-sm ${
                       isVisitor
                         ? 'bg-blue-700 text-white rounded-br-sm'
                         : 'bg-white border border-slate-200 text-slate-900 rounded-bl-sm'
@@ -185,12 +207,12 @@ export default function LiveChat() {
                         href={m.fileUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className={`mt-2 inline-flex items-center gap-2 text-sm font-semibold underline ${
+                        className={`mt-1.5 inline-flex items-center gap-1.5 text-sm font-semibold underline ${
                           isVisitor ? 'text-blue-100' : 'text-blue-700'
                         }`}
                       >
                         <FileText className="w-4 h-4 shrink-0" />
-                        <span>{m.fileName || 'View Attached Document'}</span>
+                        <span>{m.fileName || 'Attached File'}</span>
                       </a>
                     )}
                   </div>
@@ -199,14 +221,17 @@ export default function LiveChat() {
             })}
 
             {errorMsg && (
-              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-sm text-red-700 font-medium">
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-sm text-red-800 font-medium">
                 {errorMsg}
               </div>
             )}
             <div ref={bottomRef} />
           </div>
 
-          <form onSubmit={handleTextSubmit} className="p-3 bg-white border-t border-slate-200 flex items-center gap-2">
+          <form
+            onSubmit={handleTextSubmit}
+            className="p-2.5 bg-white border-t border-slate-200 flex items-center gap-2"
+          >
             <input
               ref={fileInputRef}
               type="file"
@@ -218,28 +243,32 @@ export default function LiveChat() {
               type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={uploading || sending}
-              title="Attach document or image"
-              aria-label="Attach document or image"
-              className="p-3 rounded-xl border border-slate-300 text-slate-700 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-50 transition shrink-0"
+              aria-label="Upload file"
+              className="p-2.5 rounded-xl border border-slate-300 text-slate-700 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-50 transition shrink-0"
             >
-              {uploading ? <Loader2 className="w-5 h-5 animate-spin text-blue-700" /> : <Paperclip className="w-5 h-5" />}
+              {uploading ? (
+                <Loader2 className="w-5 h-5 animate-spin text-blue-700" />
+              ) : (
+                <Paperclip className="w-5 h-5" />
+              )}
             </button>
 
             <input
               type="text"
               value={text}
               onChange={(e) => setText(e.target.value)}
-              placeholder="Type your message..."
-              className="flex-1 px-4 py-3 rounded-xl border border-slate-300 text-base text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              placeholder="Type a message..."
+              className="min-w-0 flex-1 px-3 py-2.5 rounded-xl border border-slate-300 text-base text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
 
             <button
               type="submit"
               disabled={!text.trim() || sending || uploading}
               aria-label="Send message"
-              className="p-3 rounded-xl bg-blue-700 hover:bg-blue-800 text-white disabled:opacity-50 transition shrink-0"
+              className="px-3.5 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold disabled:opacity-50 transition flex items-center gap-1.5 shrink-0 whitespace-nowrap"
             >
-              {sending ? <Loader2 className="w-5 h-5 animate-spin" /> : <Send className="w-5 h-5" />}
+              {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+              <span>Send</span>
             </button>
           </form>
         </div>
