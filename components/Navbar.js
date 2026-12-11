@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
-import { Menu, X, Search, Briefcase, FileText, UserCheck, ShieldCheck, Home } from 'lucide-react';
+import { Menu, X, Search, Briefcase, FileText, UserCheck, Home } from 'lucide-react';
 import { JOBS, SITE_SEARCH_ITEMS } from '@/data/jobs';
 
 export default function Navbar() {
@@ -13,12 +13,15 @@ export default function Navbar() {
   const router = useRouter();
   const pathname = usePathname();
 
+  if (pathname?.startsWith('/admin')) {
+    return null;
+  }
+
   const navLinks = [
     { label: 'Home', href: '/', icon: Home },
     { label: 'Jobs & Vacancies', href: '/jobs', icon: Briefcase },
     { label: 'Apply Now', href: '/apply', icon: FileText },
     { label: 'Applicant Portal', href: '/portal', icon: UserCheck },
-    { label: 'Admin Desk', href: '/admin', icon: ShieldCheck },
   ];
 
   const q = query.trim().toLowerCase();
@@ -72,7 +75,6 @@ export default function Navbar() {
           </div>
         </Link>
 
-        {/* Desktop Navigation */}
         <nav className="hidden lg:flex items-center gap-2">
           {navLinks.map((item) => {
             const active = pathname === item.href;
@@ -92,7 +94,6 @@ export default function Navbar() {
           })}
         </nav>
 
-        {/* Search & Hamburger Actions */}
         <div className="flex items-center gap-2.5">
           <button
             type="button"
@@ -123,7 +124,6 @@ export default function Navbar() {
         </div>
       </div>
 
-      {/* Interactive Live Search Bar & Instant Results */}
       {searchOpen && (
         <div className="border-t border-slate-200 bg-white shadow-xl">
           <div className="max-w-4xl mx-auto px-4 sm:px-6 py-5">
@@ -154,7 +154,9 @@ export default function Navbar() {
                     Matching Vacancies ({matchedJobs.length})
                   </p>
                   {matchedJobs.length === 0 ? (
-                    <p className="text-base text-slate-600">No direct job title matches—try searching &ldquo;Nurse&rdquo;, &ldquo;Care&rdquo;, or &ldquo;Dementia&rdquo;.</p>
+                    <p className="text-base text-slate-600">
+                      No direct job title matches—try searching &ldquo;Nurse&rdquo;, &ldquo;Care&rdquo;, or &ldquo;Dementia&rdquo;.
+                    </p>
                   ) : (
                     <div className="grid sm:grid-cols-2 gap-2.5">
                       {matchedJobs.slice(0, 4).map((job) => (
@@ -165,7 +167,9 @@ export default function Navbar() {
                           className="p-3.5 rounded-xl border border-slate-200 hover:border-blue-500 hover:bg-blue-50/60 transition block"
                         >
                           <p className="font-bold text-base text-blue-950">{job.title}</p>
-                          <p className="text-sm text-slate-600 mt-0.5">{job.department} · {job.salary}</p>
+                          <p className="text-sm text-slate-600 mt-0.5">
+                            {job.department} · {job.salary}
+                          </p>
                         </Link>
                       ))}
                     </div>
@@ -175,7 +179,7 @@ export default function Navbar() {
                 {matchedPages.length > 0 && (
                   <div>
                     <p className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
-                      Website Sections & Information ({matchedPages.length})
+                      Website Sections &amp; Information ({matchedPages.length})
                     </p>
                     <div className="space-y-2">
                       {matchedPages.map((item, idx) => (
@@ -203,7 +207,6 @@ export default function Navbar() {
         </div>
       )}
 
-      {/* Working Hamburger Menu Drawer (Mobile & Desktop) */}
       {menuOpen && (
         <div className="border-t border-slate-200 bg-white shadow-2xl">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 grid md:grid-cols-2 gap-6">
@@ -255,14 +258,14 @@ export default function Navbar() {
                 onClick={() => setMenuOpen(false)}
                 className="block px-4 py-3 rounded-xl text-base font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-900"
               >
-                Top 100 UK Care Homes & Caregiver Gallery
+                Top 100 UK Care Homes &amp; Caregiver Gallery
               </Link>
               <Link
                 href="/#official-footer"
                 onClick={() => setMenuOpen(false)}
                 className="block px-4 py-3 rounded-xl text-base font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-900"
               >
-                Manchester Headquarters & Official Contact
+                Manchester Headquarters &amp; Official Contact
               </Link>
             </div>
           </div>
