@@ -1,502 +1,731 @@
-"use client";
+'use client';
 
-import { useState, useEffect } from "react";
-import { auth, db, uploadDocumentToCloudinary } from "@/lib/firebase";
+import { useState, useEffect, useRef, Suspense } from 'react';
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
-  signOut,
   onAuthStateChanged,
-} from "firebase/auth";
-import { ref, onValue, update } from "firebase/database";
+  signOut,
+} from 'firebase/auth';
+import { ref, get, onValue, update } from 'firebase/database';
+import { auth, db, formatFirebaseError } from '@/lib/firebase';
 import {
-  UserCheck,
-  LogOut,
+  Eye,
+  EyeOff,
+  Camera,
   FileText,
-  Upload,
   CheckCircle2,
+  Clock,
+  CreditCard,
+  ShieldCheck,
+  Bell,
+  LogOut,
   Loader2,
-  Briefcase,
-  Search,
-} from "lucide-react";
+  ArrowRight,
+  Lock,
+} from 'lucide-react';
 
-const STAGES = [
-  "Application Received",
-  "Document Verification",
-  "Care / Clinical Matching",
-  "Interview Scheduled",
-  "CoS & Offer Issued",
-];
-
-const DOC_SLOTS = [
-  { key: "passport", label: "International Passport" },
-  { key: "cv", label: "Updated CV" },
-  { key: "police", label: "Police Clearance / DBS" },
-  { key: "qualification", label: "Qualification / Certificate" },
-];
-
-export default function ApplicantPortalPage() {
+function PortalContent() {
+  const searchParams = useSearchParams();
   const [user, setUser] = useState(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [mode, setMode] = useState("login"); // "login" | "register"
-  const [emailInput, setEmailInput] = useState("");
-  const [passwordInput, setPasswordInput] = useState("");
-  const [authError, setAuthError] = useState("");
-  const [authLoading, setAuthLoading] = useState(false);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [mode, setMode] = useState('login'); // 'login' | 'register'
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [setupBanner, setSetupBanner] = useState(false);
 
-  const [lookupEmail, setLookupEmail] = useState("");
-  const [records, setRecords] = useState([]);
-  const [savingId, setSavingId] = useState("");
-  const [uploadingKey, setUploadingKey] = useState("");
-  const [feedback, setFeedback] = useState("");
+  // Applicant Dashboard State
+  const [application, setApplication] = useState(null);
+  const [appLoading, setAppLoading] = useState(false);
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const [photoMessage, setPhotoMessage] = useState('');
+  const [paymentNotice, setPaymentNotice] = useState('');
+  const cameraInputRef = useRef(null);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser);
-      setAuthReady(true);
-      if (currentUser?.email) {
-        setLookupEmail(currentUser.email);
+    const isSetup = searchParams.get('setup') === '1';
+    const queryEmail = searchParams.get('email') || '';
+
+    if (isSetup) {
+      setMode('register');
+      setSetupBanner(true);
+    }
+    if (queryEmail) {
+      setEmail(queryEmail);
+    } else {
+      try {
+        const pending = JSON.parse(localStorage.getItem('ecuk_pending_portal_registration') || 'null');
+        if (pending?.email) {
+          setEmail(pending.email);
+          if (isSetup) setMode('register');
+        }
+      } catch {
+        // ignore
       }
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
+      setUser(firebaseUser);
+      setAuthLoading(false);
     });
     return () => unsub();
   }, []);
 
+  // Subscribe in real-time to the applicant's record so Admin actions reflect immediately
   useEffect(() => {
-    const activeEmail = (user?.email || lookupEmail).trim().toLowerCase();
-    if (!activeEmail) {
-      setRecords([]);
+    if (!user?.email) {
+      setApplication(null);
       return;
     }
 
-    const emailKey = activeEmail.replace(/[^a-z0-9]/g, "_");
-    const recRef = ref(db, `applicantRecords/${emailKey}`);
-    const unsub = onValue(recRef, (snap) => {
-      const val = snap.val();
-      if (!val) {
-        setRecords([]);
+    let unsubRecord = null;
+    const loadApplicant = async () => {
+      setAppLoading(true);
+      try {
+        const emailKey = user.email.trim().toLowerCase().replace(/\./g, ',');
+        const idxSnap = await get(ref(db, `applicantIndex/${emailKey}`));
+        const idxData = idxSnap.val();
+
+        if (idxData?.applicationId) {
+          const appRef = ref(db, `applications/${idxData.applicationId}`);
+          unsubRecord = onValue(appRef, (snap) => {
+            if (snap.exists()) {
+              setApplication({ applicationId: idxData.applicationId, ...snap.val() });
+            }
+            setAppLoading(false);
+          });
+        } else {
+          // Fallback scan by email if index was not found
+          const allSnap = await get(ref(db, 'applications'));
+          const allVal = allSnap.val() || {};
+          const matchEntry = Object.entries(allVal).find(
+            ([, item]) => item.email?.toLowerCase() === user.email.toLowerCase()
+          );
+          if (matchEntry) {
+            const [appId] = matchEntry;
+            unsubRecord = onValue(ref(db, `applications/${appId}`), (snap) => {
+              if (snap.exists()) {
+                setApplication({ applicationId: appId, ...snap.val() });
+              }
+              setAppLoading(false);
+            });
+          } else {
+            setAppLoading(false);
+          }
+        }
+      } catch {
+        setAppLoading(false);
+      }
+    };
+
+    loadApplicant();
+    return () => {
+      if (unsubRecord) unsubRecord();
+    };
+  }, [user]);
+
+  const handleRegister = async (e) => {
+    e.preventDefault();
+    setAuthError('');
+    const normalizedEmail = email.trim().toLowerCase();
+
+    if (!normalizedEmail) {
+      setAuthError('Please enter the email address you used on your job application.');
+      return;
+    }
+    if (password.length < 6) {
+      setAuthError('Please create a password with at least 6 characters.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setAuthError('Passwords do not match. Please re-enter them carefully.');
+      return;
+    }
+
+    setAuthSubmitting(true);
+    try {
+      // Enforce rule: Applicant can ONLY create a portal account AFTER submitting a job application with this email
+      const emailKey = normalizedEmail.replace(/\./g, ',');
+      const idxSnap = await get(ref(db, `applicantIndex/${emailKey}`));
+      if (!idxSnap.exists()) {
+        setAuthSubmitting(false);
+        setAuthError(
+          'No submitted job application was found for this email address. Please submit your job application first using this email before creating your portal account.'
+        );
         return;
       }
-      const list = Object.entries(val).map(([key, item]) => ({
-        ...item,
-        recordKey: key,
-      }));
-      list.sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
-      setRecords(list);
-    });
 
-    return () => unsub();
-  }, [user, lookupEmail]);
+      await createUserWithEmailAndPassword(auth, normalizedEmail, password);
+      localStorage.removeItem('ecuk_pending_portal_registration');
+      setSetupBanner(false);
+    } catch (err) {
+      setAuthError(formatFirebaseError(err));
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
 
-  const handleAuthSubmit = async (e) => {
+  const handleLogin = async (e) => {
     e.preventDefault();
-    setAuthError("");
-    setAuthLoading(true);
+    setAuthError('');
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail || !password) {
+      setAuthError('Please enter your application email address and password.');
+      return;
+    }
+    setAuthSubmitting(true);
     try {
-      if (mode === "register") {
-        await createUserWithEmailAndPassword(auth, emailInput.trim(), passwordInput);
-      } else {
-        await signInWithEmailAndPassword(auth, emailInput.trim(), passwordInput);
-      }
-      setLookupEmail(emailInput.trim());
+      await signInWithEmailAndPassword(auth, normalizedEmail, password);
     } catch (err) {
-      setAuthError(err.message || "Authentication failed. Please check your details.");
+      setAuthError(formatFirebaseError(err));
     } finally {
-      setAuthLoading(false);
+      setAuthSubmitting(false);
     }
   };
 
-  const handleFieldChange = (recordKey, field, value) => {
-    setRecords((prev) =>
-      prev.map((r) => (r.recordKey === recordKey ? { ...r, [field]: value } : r))
-    );
-  };
-
-  const handleSavePersonalUpdate = async (rec) => {
-    setFeedback("");
-    setSavingId(rec.recordKey);
+  // Direct camera-only capture upload
+  const handleCameraCapture = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file || !application?.applicationId) return;
+    setPhotoMessage('');
+    setPhotoUploading(true);
     try {
-      const activeEmail = (user?.email || lookupEmail).trim().toLowerCase();
-      const emailKey = activeEmail.replace(/[^a-z0-9]/g, "_");
-      const updates = {
-        fullName: rec.fullName || "",
-        phone: rec.phone || "",
-        nationality: rec.nationality || "",
-        currentEmployment: rec.currentEmployment || "",
-        nmcOrPin: rec.nmcOrPin || "",
-        updatedAt: Date.now(),
-      };
+      const cloudName = process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME || 'dgj68k69x';
+      const uploadPreset = process.env.NEXT_PUBLIC_CLOUDINARY_UPLOAD_PRESET || 'elderlycare_docs';
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('upload_preset', uploadPreset);
 
-      await update(ref(db, `applicantRecords/${emailKey}/${rec.recordKey}`), updates);
-      if (rec.id) {
-        await update(ref(db, `applications/${rec.id}`), updates);
-      }
-      setFeedback(`Saved personal & employment updates for ${rec.refId}.`);
-    } catch (err) {
-      setFeedback("Could not save updates. Please try again.");
-    } finally {
-      setSavingId("");
-    }
-  };
-
-  const handlePortalDocUpload = async (rec, slotKey, file) => {
-    if (!file) return;
-    setFeedback("");
-    const busyId = `${rec.recordKey}_${slotKey}`;
-    setUploadingKey(busyId);
-    try {
-      const uploaded = await uploadDocumentToCloudinary(file);
-      const activeEmail = (user?.email || lookupEmail).trim().toLowerCase();
-      const emailKey = activeEmail.replace(/[^a-z0-9]/g, "_");
-      const nextDocs = { ...(rec.documents || {}), [slotKey]: uploaded };
-
-      await update(ref(db, `applicantRecords/${emailKey}/${rec.recordKey}`), {
-        documents: nextDocs,
-        updatedAt: Date.now(),
+      const res = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
+        method: 'POST',
+        body: fd,
       });
-      if (rec.id) {
-        await update(ref(db, `applications/${rec.id}`), {
-          documents: nextDocs,
-          updatedAt: Date.now(),
-        });
+      const data = await res.json();
+      if (!res.ok || !data.secure_url) {
+        throw new Error(data?.error?.message || 'Camera photo upload failed.');
       }
-      setFeedback(`Uploaded ${uploaded.name} for ${rec.refId}.`);
+
+      await update(ref(db, `applications/${application.applicationId}`), {
+        profilePhotoUrl: data.secure_url,
+        profilePhotoUpdatedAt: Date.now(),
+      });
+      setPhotoMessage('Live camera profile photo updated.');
     } catch (err) {
-      setFeedback(err.message || "Document upload failed.");
+      setPhotoMessage(formatFirebaseError(err));
     } finally {
-      setUploadingKey("");
+      setPhotoUploading(false);
+      if (cameraInputRef.current) cameraInputRef.current.value = '';
     }
   };
 
-  return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-      {/* Top Banner */}
-      <div className="bg-[#002664] text-white rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow">
-        <div>
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-200">
-            <UserCheck className="w-4 h-4 text-emerald-300" /> Elderlycare UK Candidate Portal
-          </span>
-          <h1 className="text-2xl font-bold mt-1">
-            Personal Data, Employment Updates & Application Status
-          </h1>
-          <p className="text-xs sm:text-sm text-sky-100 mt-1">
-            Manage your personal profile, employment status, uploaded documents, and CoS/application progress in one place.
-          </p>
-        </div>
-
-        {authReady && user && (
-          <button
-            type="button"
-            onClick={() => signOut(auth)}
-            className="inline-flex items-center gap-2 bg-white/15 hover:bg-white/25 text-white text-xs sm:text-sm font-semibold px-4 py-2.5 rounded-xl transition shrink-0 self-start sm:self-center"
-          >
-            <LogOut className="w-4 h-4" /> Sign Out
-          </button>
-        )}
+  if (authLoading) {
+    return (
+      <div className="py-20 text-center text-lg font-semibold text-slate-700">
+        Loading Applicant Portal...
       </div>
+    );
+  }
 
-      {/* Account Login / Create Account + Email Lookup */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
-          <div className="flex gap-2 mb-4">
-            <button
-              type="button"
-              onClick={() => setMode("login")}
-              className={`px-4 py-1.5 rounded-lg text-xs font-bold ${
-                mode === "login"
-                  ? "bg-[#002664] text-white"
-                  : "bg-slate-100 text-slate-600"
-              }`}
-            >
-              Applicant Login
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode("register")}
-              className={`px-4 py-1.5 rounded-lg text-xs font-bold ${
-                mode === "register"
-                  ? "bg-[#002664] text-white"
-                  : "bg-slate-100 text-slate-600"
-              }`}
-            >
-              Create Account
-            </button>
-          </div>
-
-          {user ? (
-            <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-emerald-900">
-              Signed in as <strong>{user.email}</strong>. Your personal records linked to this email are shown below.
+  // AUTH VIEW (Register after Application OR Sign In)
+  if (!user) {
+    return (
+      <div className="py-12 sm:py-16">
+        <div className="max-w-xl mx-auto px-4 sm:px-6">
+          {setupBanner && (
+            <div className="mb-6 p-5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-950 space-y-1 shadow-sm">
+              <p className="text-lg font-extrabold flex items-center gap-2">
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                <span>Application Submitted Successfully!</span>
+              </p>
+              <p className="text-base text-emerald-800">
+                Create your Applicant Portal password below using <strong>{email}</strong> to track your status, updates, and Certificate of Sponsorship (CoS) fee details.
+              </p>
             </div>
-          ) : (
-            <form onSubmit={handleAuthSubmit} className="space-y-3">
-              {authError && (
-                <p className="text-xs text-red-600 bg-red-50 border border-red-200 p-2.5 rounded-lg">
-                  {authError}
-                </p>
-              )}
+          )}
+
+          <div className="bg-white rounded-3xl border border-slate-200 p-7 sm:p-10 shadow-xl space-y-6">
+            <div className="space-y-2">
+              <span className="inline-block px-3.5 py-1 rounded-full bg-blue-100 text-blue-900 text-sm font-bold">
+                Elderlycare UK Applicant Portal
+              </span>
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-950">
+                {mode === 'register' ? 'Create Your Portal Account' : 'Sign In to Your Portal'}
+              </h1>
+              <p className="text-base text-slate-600">
+                {mode === 'register'
+                  ? 'Portal registration is available after submitting a job application and must use your application email address.'
+                  : 'Access your personal dashboard, application status, notifications, and CoS fee details.'}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 p-1.5 rounded-xl bg-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setAuthError('');
+                }}
+                className={`py-2.5 rounded-lg text-base font-bold transition ${
+                  mode === 'login' ? 'bg-white text-blue-900 shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('register');
+                  setAuthError('');
+                }}
+                className={`py-2.5 rounded-lg text-base font-bold transition ${
+                  mode === 'register' ? 'bg-white text-blue-900 shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                Create Account
+              </button>
+            </div>
+
+            {authError && (
+              <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-base text-red-800 font-medium space-y-2">
+                <p>{authError}</p>
+                {authError.includes('submit your job application first') && (
+                  <Link
+                    href="/apply"
+                    className="inline-flex items-center gap-1.5 text-blue-800 font-bold underline"
+                  >
+                    <span>Go to Job Application</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </Link>
+                )}
+              </div>
+            )}
+
+            <form
+              onSubmit={mode === 'register' ? handleRegister : handleLogin}
+              className="space-y-5"
+            >
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Email Address
+                <label className="block text-base font-bold text-slate-900 mb-2">
+                  Application Email Address
                 </label>
                 <input
                   type="email"
                   required
-                  value={emailInput}
-                  onChange={(e) => setEmailInput(e.target.value)}
-                  placeholder="you@example.com"
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-[#005EB8] focus:outline-none"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  readOnly={setupBanner && Boolean(email)}
+                  placeholder="Enter the email used in your application"
+                  className={`w-full px-4 py-3.5 rounded-xl border border-slate-300 text-base text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                    setupBanner && email ? 'bg-slate-100 font-semibold' : 'bg-white'
+                  }`}
                 />
               </div>
+
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label className="block text-base font-bold text-slate-900 mb-2">
                   Password
                 </label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={passwordInput}
-                  onChange={(e) => setPasswordInput(e.target.value)}
-                  placeholder="At least 6 characters"
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-[#005EB8] focus:outline-none"
-                />
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Enter your password"
+                    className="w-full pl-4 pr-12 py-3.5 rounded-xl border border-slate-300 text-base text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-3.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 hover:text-slate-800"
+                  >
+                    {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                  </button>
+                </div>
               </div>
+
+              {mode === 'register' && (
+                <div>
+                  <label className="block text-base font-bold text-slate-900 mb-2">
+                    Confirm Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showConfirmPassword ? 'text' : 'password'}
+                      required
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Re-enter your password"
+                      className="w-full pl-4 pr-12 py-3.5 rounded-xl border border-slate-300 text-base text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmPassword((prev) => !prev)}
+                      aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                      className="absolute right-3.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 hover:text-slate-800"
+                    >
+                      {showConfirmPassword ? (
+                        <EyeOff className="w-5 h-5" />
+                      ) : (
+                        <Eye className="w-5 h-5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <button
                 type="submit"
-                disabled={authLoading}
-                className="w-full bg-[#002664] hover:bg-[#005EB8] text-white font-semibold text-sm py-2.5 rounded-xl transition"
+                disabled={authSubmitting}
+                className="w-full py-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-lg font-bold shadow-md disabled:opacity-60 transition flex items-center justify-center gap-2"
               >
-                {authLoading
-                  ? "Please wait..."
-                  : mode === "register"
-                  ? "Create Applicant Account"
-                  : "Login to Portal"}
+                {authSubmitting && <Loader2 className="w-5 h-5 animate-spin" />}
+                <span>
+                  {mode === 'register' ? 'Complete Portal Registration' : 'Sign In to Dashboard'}
+                </span>
               </button>
             </form>
-          )}
-        </div>
 
-        {/* Direct Email Tracker (even before creating a password) */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex flex-col justify-between">
-          <div>
-            <h2 className="font-bold text-[#002664] text-base flex items-center gap-2">
-              <Search className="w-4 h-4 text-[#005EB8]" /> Track Application by Email
-            </h2>
-            <p className="text-xs text-slate-600 mt-1">
-              Entered an email during application submission? View your status and update your personal or employment details right away.
-            </p>
-            <div className="mt-3">
-              <input
-                type="email"
-                value={lookupEmail}
-                onChange={(e) => setLookupEmail(e.target.value)}
-                placeholder="Enter your application email..."
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm focus:border-[#005EB8] focus:outline-none"
-              />
-            </div>
+            {mode === 'register' && !setupBanner && (
+              <div className="pt-4 border-t border-slate-200 text-center">
+                <p className="text-base text-slate-600">
+                  Haven&apos;t submitted a job application yet?{' '}
+                  <Link href="/apply" className="text-blue-700 font-bold underline">
+                    Complete Your Application First
+                  </Link>
+                </p>
+              </div>
+            )}
           </div>
-          <p className="text-[11px] text-slate-500 mt-3">
-            This portal is dedicated strictly to your personal data, employment status, uploaded documents, and application progress.
-          </p>
         </div>
       </div>
+    );
+  }
 
-      {feedback && (
-        <div className="p-3.5 rounded-xl bg-[#E8F1FA] border border-blue-200 text-xs sm:text-sm font-semibold text-[#002664] flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 text-[#005EB8]" /> {feedback}
+  // AUTHENTICATED APPLICANT DASHBOARD
+  return (
+    <div className="py-10 sm:py-14">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+        {/* Top Welcome & Sign Out */}
+        <div className="bg-blue-950 text-white rounded-3xl p-7 sm:p-9 flex flex-col md:flex-row md:items-center justify-between gap-6 shadow-xl">
+          <div className="flex items-center gap-5">
+            <div className="w-20 h-20 rounded-2xl bg-blue-800 border-2 border-blue-400/50 overflow-hidden flex items-center justify-center shrink-0">
+              {application?.profilePhotoUrl ? (
+                <img
+                  src={application.profilePhotoUrl}
+                  alt="Applicant Profile"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <Camera className="w-8 h-8 text-blue-200" />
+              )}
+            </div>
+            <div>
+              <span className="text-sm font-bold uppercase tracking-wider text-blue-300">
+                Verified Applicant Dashboard
+              </span>
+              <h1 className="text-2xl sm:text-3xl font-extrabold mt-0.5">
+                {application?.fullName || user.email}
+              </h1>
+              <p className="text-base text-blue-200">{user.email}</p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => signOut(auth)}
+            className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-white/10 hover:bg-white/20 text-white text-base font-bold transition self-start md:self-auto"
+          >
+            <LogOut className="w-5 h-5" />
+            <span>Sign Out</span>
+          </button>
         </div>
-      )}
 
-      {/* Records List */}
-      {records.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center">
-          <Briefcase className="w-8 h-8 text-slate-400 mx-auto mb-2" />
-          <p className="font-bold text-[#002664]">No applications loaded for this email yet</p>
-          <p className="text-xs sm:text-sm text-slate-600 mt-1">
-            Apply for any UK role on the home page using your email address, or sign in with your registered applicant account.
-          </p>
-        </div>
-      ) : (
-        <div className="space-y-5">
-          {records.map((rec) => {
-            const currentStageIndex = Math.max(
-              0,
-              Math.min(STAGES.length - 1, (rec.statusStage || 1) - 1)
-            );
-
-            return (
-              <div
-                key={rec.recordKey}
-                className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5"
-              >
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-4">
-                  <div>
-                    <span className="text-xs font-bold text-[#005EB8]">
-                      Ref: {rec.refId}
-                    </span>
-                    <h3 className="text-lg font-bold text-[#002664]">{rec.jobTitle}</h3>
-                    <p className="text-xs text-slate-600">
-                      {rec.location} • {rec.employer} • {rec.salary}
-                    </p>
-                  </div>
-                  <span className="px-3 py-1.5 rounded-full bg-[#E8F1FA] text-[#002664] text-xs font-bold self-start">
-                    {rec.statusLabel || STAGES[currentStageIndex]}
+        {appLoading ? (
+          <div className="bg-white rounded-2xl p-10 text-center text-lg font-semibold text-slate-600 border border-slate-200">
+            Synchronising your application records...
+          </div>
+        ) : !application ? (
+          <div className="bg-white rounded-2xl p-10 text-center space-y-4 border border-slate-200">
+            <p className="text-xl font-bold text-slate-900">
+              No application record linked to {user.email} yet.
+            </p>
+            <Link
+              href="/apply"
+              className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-blue-700 text-white text-base font-bold"
+            >
+              <span>Complete Job Application</span>
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+          </div>
+        ) : (
+          <div className="grid lg:grid-cols-12 gap-8">
+            {/* Left Column: Status, Notifications, and £120 CoS Payment Section */}
+            <div className="lg:col-span-7 space-y-8">
+              {/* Live Synced Application Status */}
+              <div className="bg-white rounded-3xl border border-slate-200 p-7 shadow-sm space-y-5">
+                <div className="flex items-center justify-between gap-3">
+                  <h2 className="text-2xl font-extrabold text-slate-950 flex items-center gap-2.5">
+                    <Clock className="w-6 h-6 text-blue-700" />
+                    <span>Application Status</span>
+                  </h2>
+                  <span className="text-sm font-mono font-bold text-slate-500">
+                    ID: {application.applicationId?.slice(-8).toUpperCase()}
                   </span>
                 </div>
 
-                {/* Stage Bar */}
-                <div>
-                  <p className="text-xs font-bold text-slate-700 mb-2">
-                    Application Progress
+                <div className="p-5 rounded-2xl bg-blue-50 border border-blue-200 space-y-2">
+                  <p className="text-sm font-bold uppercase tracking-wider text-blue-700">
+                    Current Stage
                   </p>
-                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                    {STAGES.map((stageName, idx) => {
-                      const reached = idx <= currentStageIndex;
-                      return (
-                        <div
-                          key={stageName}
-                          className={`p-2 rounded-lg border text-[11px] font-semibold ${
-                            reached
-                              ? "bg-[#002664] text-white border-[#002664]"
-                              : "bg-slate-50 text-slate-400 border-slate-200"
-                          }`}
-                        >
-                          {idx + 1}. {stageName}
-                        </div>
-                      );
-                    })}
-                  </div>
-                  {rec.adminNote && (
-                    <div className="mt-3 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                      <strong>Admin / Specialist Note:</strong> {rec.adminNote}
-                    </div>
-                  )}
-                </div>
-
-                {/* Editable Personal Data & Employment Status */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 pt-2">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Full Name
-                    </label>
-                    <input
-                      type="text"
-                      value={rec.fullName || ""}
-                      onChange={(e) =>
-                        handleFieldChange(rec.recordKey, "fullName", e.target.value)
-                      }
-                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Phone / WhatsApp
-                    </label>
-                    <input
-                      type="text"
-                      value={rec.phone || ""}
-                      onChange={(e) =>
-                        handleFieldChange(rec.recordKey, "phone", e.target.value)
-                      }
-                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Employment Status
-                    </label>
-                    <select
-                      value={rec.currentEmployment || "Employed"}
-                      onChange={(e) =>
-                        handleFieldChange(
-                          rec.recordKey,
-                          "currentEmployment",
-                          e.target.value
-                        )
-                      }
-                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs sm:text-sm bg-white"
-                    >
-                      <option value="Employed">Currently Employed</option>
-                      <option value="Unemployed">Currently Unemployed</option>
-                      <option value="Self-Employed / Contract">Contract / Care Agency</option>
-                      <option value="Recent Graduate">Recent Graduate</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => handleSavePersonalUpdate(rec)}
-                    disabled={savingId === rec.recordKey}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#005EB8] hover:bg-[#002664] text-white text-xs sm:text-sm font-semibold transition"
-                  >
-                    {savingId === rec.recordKey ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" /> Saving...
-                      </>
-                    ) : (
-                      "Save Personal & Employment Updates"
-                    )}
-                  </button>
-                </div>
-
-                {/* Documents Section */}
-                <div className="pt-3 border-t border-slate-100">
-                  <p className="text-xs font-bold text-slate-700 mb-2.5">
-                    Application Documents
+                  <p className="text-xl sm:text-2xl font-extrabold text-blue-950">
+                    {application.status}
                   </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {DOC_SLOTS.map((slot) => {
-                      const doc = rec.documents?.[slot.key];
-                      const busy = uploadingKey === `${rec.recordKey}_${slot.key}`;
-                      return (
-                        <div
-                          key={slot.key}
-                          className="p-3 rounded-xl bg-[#F4F7FA] border border-slate-200 flex items-center justify-between gap-2"
-                        >
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-slate-800 truncate">
-                              {slot.label}
-                            </p>
-                            {doc?.url ? (
-                              <a
-                                href={doc.url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 text-[11px] text-[#005EB8] font-semibold hover:underline"
-                              >
-                                <FileText className="w-3.5 h-3.5" /> View Uploaded File
-                              </a>
-                            ) : (
-                              <span className="text-[11px] text-slate-500">Not uploaded</span>
-                            )}
-                          </div>
-                          <label className="cursor-pointer inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-[#002664] shrink-0">
-                            {busy ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Upload className="w-3.5 h-3.5" />
-                            )}
-                            <span>{doc?.url ? "Update" : "Upload"}</span>
-                            <input
-                              type="file"
-                              className="hidden"
-                              disabled={busy}
-                              onChange={(e) =>
-                                handlePortalDocUpload(rec, slot.key, e.target.files?.[0])
-                              }
-                            />
-                          </label>
-                        </div>
-                      );
-                    })}
-                  </div>
+                </div>
+
+                <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                  <p className="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <Bell className="w-5 h-5 text-amber-600" />
+                    <span>Official Updates &amp; Recruitment Desk Notice</span>
+                  </p>
+                  <p className="text-base text-slate-700 leading-relaxed">
+                    {application.adminNote ||
+                      'Your file is active with the Elderlycare UK Recruitment Desk.'}
+                  </p>
                 </div>
               </div>
-            );
-          })}
-        </div>
-      )}
+
+              {/* Certificate of Sponsorship (CoS) Processing Fee Section (£120) */}
+              <div className="bg-white rounded-3xl border-2 border-blue-700/20 p-7 shadow-md space-y-6">
+                <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-5">
+                  <div>
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 text-amber-900 text-sm font-bold">
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>Sponsorship Compliance Requirement</span>
+                    </span>
+                    <h2 className="text-2xl font-extrabold text-slate-950 mt-2">
+                      Certificate of Sponsorship (CoS) Processing Fee
+                    </h2>
+                  </div>
+                  <div className="text-left sm:text-right bg-blue-950 text-white px-5 py-3 rounded-2xl">
+                    <p className="text-xs uppercase tracking-wider text-blue-200 font-bold">
+                      Standard Fee
+                    </p>
+                    <p className="text-3xl font-extrabold">£120</p>
+                  </div>
+                </div>
+
+                <div className="grid sm:grid-cols-2 gap-4 text-base">
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                    <p className="text-sm text-slate-500 font-semibold">Applicant Reference</p>
+                    <p className="font-bold text-slate-900">{application.fullName}</p>
+                  </div>
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                    <p className="text-sm text-slate-500 font-semibold">Payment Status</p>
+                    <p className="font-bold text-amber-700">
+                      {application.cosFeeStatus || 'Pending Payment (£120)'}
+                    </p>
+                  </div>
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                    <p className="text-sm text-slate-500 font-semibold">Assigned Role</p>
+                    <p className="font-bold text-slate-900">{application.role}</p>
+                  </div>
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                    <p className="text-sm text-slate-500 font-semibold">Sponsoring Organisation</p>
+                    <p className="font-bold text-slate-900">Elderlycare UK (Manchester)</p>
+                  </div>
+                </div>
+
+                <p className="text-base text-slate-700 leading-relaxed">
+                  The <strong>£120 Certificate of Sponsorship (CoS) Processing Fee</strong> covers administrative sponsorship allocation and UKVI compliance verification for your application.
+                </p>
+
+                {paymentNotice && (
+                  <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 text-base text-blue-950 font-medium">
+                    {paymentNotice}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPaymentNotice(
+                      'The Elderlycare UK Payment Gateway is currently being finalised for your region. Please contact our 24/7 Live Support Desk via the chat button below if you need immediate payment instructions.'
+                    )
+                  }
+                  className="w-full py-4 px-6 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-lg font-bold shadow-md transition flex items-center justify-center gap-2.5"
+                >
+                  <CreditCard className="w-5 h-5" />
+                  <span>Proceed to CoS Processing Fee (£120)</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Right Column: Live Camera Profile Photo & Submitted Details/Documents */}
+            <div className="lg:col-span-5 space-y-8">
+              {/* Applicant Profile Photo (Direct Camera Capture Only) */}
+              <div className="bg-white rounded-3xl border border-slate-200 p-7 shadow-sm space-y-5">
+                <h2 className="text-xl font-extrabold text-slate-950">
+                  Applicant Identity Photo
+                </h2>
+
+                <div className="flex flex-col items-center text-center space-y-4">
+                  <div className="w-36 h-36 rounded-2xl bg-slate-100 border-2 border-blue-200 overflow-hidden flex items-center justify-center">
+                    {application.profilePhotoUrl ? (
+                      <img
+                        src={application.profilePhotoUrl}
+                        alt="Applicant live capture"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <Camera className="w-12 h-12 text-slate-400" />
+                    )}
+                  </div>
+
+                  <p className="text-base text-slate-700">
+                    Capture a live photograph directly using your device camera for identity verification.
+                  </p>
+
+                  {/* capture="user" forces direct camera capture without gallery browsing on mobile */}
+                  <input
+                    ref={cameraInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="user"
+                    onChange={handleCameraCapture}
+                    className="hidden"
+                  />
+
+                  <button
+                    type="button"
+                    disabled={photoUploading}
+                    onClick={() => cameraInputRef.current?.click()}
+                    className="w-full py-3.5 px-5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-base font-bold transition flex items-center justify-center gap-2"
+                  >
+                    {photoUploading ? (
+                      <>
+                        <Loader2 className="w-5 h-5 animate-spin" />
+                        <span>Uploading Camera Photo...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Camera className="w-5 h-5" />
+                        <span>Take Live Profile Photo (Camera Only)</span>
+                      </>
+                    )}
+                  </button>
+
+                  {photoMessage && (
+                    <p className="text-sm font-semibold text-blue-800">{photoMessage}</p>
+                  )}
+                </div>
+              </div>
+
+              {/* Submitted Personal Details */}
+              <div className="bg-white rounded-3xl border border-slate-200 p-7 shadow-sm space-y-4">
+                <h2 className="text-xl font-extrabold text-slate-950">
+                  Submitted Personal Details
+                </h2>
+                <dl className="space-y-3 text-base">
+                  <div>
+                    <dt className="text-sm text-slate-500 font-semibold">Full Name (Passport)</dt>
+                    <dd className="font-bold text-slate-900">{application.fullName}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-sm text-slate-500 font-semibold">Email Address</dt>
+                    <dd className="font-bold text-slate-900">{application.email}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-sm text-slate-500 font-semibold">Phone / WhatsApp</dt>
+                    <dd className="font-bold text-slate-900">{application.phone}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-sm text-slate-500 font-semibold">Nationality / Residence</dt>
+                    <dd className="font-bold text-slate-900">{application.nationality}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-sm text-slate-500 font-semibold">Employment Status</dt>
+                    <dd className="font-bold text-slate-900">{application.employmentStatus}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-sm text-slate-500 font-semibold">Applied Position</dt>
+                    <dd className="font-bold text-slate-900">{application.role}</dd>
+                  </div>
+                </dl>
+              </div>
+
+              {/* Submitted Documents */}
+              <div className="bg-white rounded-3xl border border-slate-200 p-7 shadow-sm space-y-4">
+                <h2 className="text-xl font-extrabold text-slate-950">
+                  Submitted Documents
+                </h2>
+                <div className="space-y-3">
+                  {application.passportUrl && (
+                    <a
+                      href={application.passportUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center justify-between p-3.5 rounded-xl border border-slate-200 hover:border-blue-500 hover:bg-blue-50 text-base font-bold text-blue-900 transition"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <FileText className="w-5 h-5 text-blue-700" />
+                        <span>International Passport</span>
+                      </span>
+                      <span className="text-sm underline">Open</span>
+                    </a>
+                  )}
+                  {application.cvUrl && (
+                    <a
+                      href={application.cvUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center justify-between p-3.5 rounded-xl border border-slate-200 hover:border-blue-500 hover:bg-blue-50 text-base font-bold text-blue-900 transition"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <FileText className="w-5 h-5 text-blue-700" />
+                        <span>Curriculum Vitae (CV)</span>
+                      </span>
+                      <span className="text-sm underline">Open</span>
+                    </a>
+                  )}
+                  {application.qualificationUrl && (
+                    <a
+                      href={application.qualificationUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center justify-between p-3.5 rounded-xl border border-slate-200 hover:border-blue-500 hover:bg-blue-50 text-base font-bold text-blue-900 transition"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <FileText className="w-5 h-5 text-blue-700" />
+                        <span>Care / Nursing Certificate</span>
+                      </span>
+                      <span className="text-sm underline">Open</span>
+                    </a>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
+  );
+}
+
+export default function PortalPage() {
+  return (
+    <Suspense fallback={<div className="p-12 text-center text-lg">Loading portal...</div>}>
+      <PortalContent />
+    </Suspense>
   );
 }
