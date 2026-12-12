@@ -7,7 +7,7 @@ import { db } from '@/lib/firebase';
 import { ArrowLeft } from 'lucide-react';
 
 export default function AdminLiveSupportPage() {
-  const [category, setCategory] = useState('visitors'); // 'visitors' | 'applicants'
+  const [category, setCategory] = useState('visitors');
   const [threads, setThreads] = useState([]);
   const [applicantEmails, setApplicantEmails] = useState(new Set());
   const [activeThreadId, setActiveThreadId] = useState('');
@@ -87,10 +87,10 @@ export default function AdminLiveSupportPage() {
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
         <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 flex items-center justify-between gap-3">
-          <h1 className="text-lg sm:text-xl font-extrabold text-slate-950">Admin Live Support</h1>
+          <h1 className="text-lg sm:text-xl font-extrabold text-slate-950">Live Support</h1>
           <Link
             href="/admin"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 text-slate-800 text-xs sm:text-sm font-bold hover:bg-slate-50 transition"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 text-slate-800 text-xs sm:text-sm font-bold hover:bg-slate-50 transition whitespace-nowrap"
           >
             <ArrowLeft className="w-4 h-4 shrink-0" />
             <span>Back</span>
@@ -104,7 +104,7 @@ export default function AdminLiveSupportPage() {
               setCategory('visitors');
               setActiveThreadId('');
             }}
-            className={`py-2.5 px-4 rounded-xl text-xs sm:text-sm font-bold transition ${
+            className={`py-2.5 px-4 rounded-xl text-xs sm:text-sm font-bold transition whitespace-nowrap ${
               category === 'visitors'
                 ? 'bg-blue-950 text-white'
                 : 'bg-white text-slate-700 border border-slate-200'
@@ -118,7 +118,7 @@ export default function AdminLiveSupportPage() {
               setCategory('applicants');
               setActiveThreadId('');
             }}
-            className={`py-2.5 px-4 rounded-xl text-xs sm:text-sm font-bold transition ${
+            className={`py-2.5 px-4 rounded-xl text-xs sm:text-sm font-bold transition whitespace-nowrap ${
               category === 'applicants'
                 ? 'bg-blue-950 text-white'
                 : 'bg-white text-slate-700 border border-slate-200'
@@ -166,7 +166,7 @@ export default function AdminLiveSupportPage() {
             <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 rounded-t-2xl">
               <h2 className="text-sm font-extrabold text-slate-900 truncate">
                 {activeThread
-                  ? `${activeThread.visitorLabel} · Agent: ${activeThread.agentName || 'Assigned'}`
+                  ? `${activeThread.visitorLabel} · ${activeThread.agentName || 'Agent'}`
                   : 'Select a conversation'}
               </h2>
             </div>
@@ -205,7 +205,7 @@ export default function AdminLiveSupportPage() {
               <button
                 type="submit"
                 disabled={!activeThreadId}
-                className="px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs sm:text-sm font-bold"
+                className="px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs sm:text-sm font-bold whitespace-nowrap"
               >
                 Send
               </button>
