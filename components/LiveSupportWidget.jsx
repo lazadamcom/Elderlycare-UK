@@ -37,7 +37,6 @@ export default function LiveSupportWidget() {
   const [open, setOpen] = useState(false);
   const [threadId, setThreadId] = useState('');
   const [assignedAgent, setAssignedAgent] = useState(null);
-  const [assigning, setAssigning] = useState(false);
   const [inputText, setInputText] = useState('');
   const [messages, setMessages] = useState([]);
 
@@ -67,14 +66,13 @@ export default function LiveSupportWidget() {
       // ignore
     }
 
-    setAssigning(!assignedAgent);
     const timer = setTimeout(async () => {
       setAssignedAgent(chosen);
-      setAssigning(false);
       const userEmail = auth?.currentUser?.email || '';
       try {
         await set(ref(db, `supportThreads/${threadId}`), {
           threadId,
+          category: userEmail ? 'applicant' : 'visitor',
           visitorLabel: userEmail || `Visitor (${threadId.slice(-6)})`,
           visitorEmail: userEmail,
           agentId: chosen.id,
@@ -83,7 +81,7 @@ export default function LiveSupportWidget() {
           updatedAt: Date.now(),
         });
       } catch {
-        // ignore if rules restrict unauthenticated write
+        // ignore
       }
     }, 500);
 
@@ -111,7 +109,7 @@ export default function LiveSupportWidget() {
 
     try {
       await push(ref(db, `chats/${threadId}/messages`), {
-        sender: 'visitor',
+        sender: senderEmail ? 'applicant' : 'visitor',
         senderEmail,
         agentName: activeAgent.name,
         agentPhoto: activeAgent.photo,
@@ -121,6 +119,7 @@ export default function LiveSupportWidget() {
 
       await update(ref(db, `supportThreads/${threadId}`), {
         threadId,
+        category: senderEmail ? 'applicant' : 'visitor',
         visitorLabel: senderEmail || `Visitor (${threadId.slice(-6)})`,
         visitorEmail: senderEmail,
         agentId: activeAgent.id,
@@ -135,7 +134,7 @@ export default function LiveSupportWidget() {
   };
 
   return (
-    <div className="fixed bottom-4 right-4 z-50">
+    <div className="fixed bottom-3 left-3 sm:bottom-5 sm:left-5 z-40">
       {!open ? (
         <button
           type="button"
@@ -143,32 +142,32 @@ export default function LiveSupportWidget() {
             setThreadId(resolveThreadId());
             setOpen(true);
           }}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-blue-900 hover:bg-blue-800 text-white text-sm font-bold shadow-lg transition whitespace-nowrap"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold shadow-md transition whitespace-nowrap"
         >
-          <MessageCircle className="w-4 h-4 shrink-0" />
-          <span>24/7 Live Support</span>
+          <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+          <span>Live Support</span>
         </button>
       ) : (
-        <div className="w-[calc(100vw-2rem)] max-w-sm bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col">
-          <div className="bg-blue-950 text-white px-4 py-3 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
+        <div className="w-[calc(100vw-1.5rem)] max-w-xs bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col">
+          <div className="bg-blue-950 text-white px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
               {assignedAgent ? (
                 <img
                   src={assignedAgent.photo}
                   alt={assignedAgent.name}
-                  className="w-9 h-9 rounded-full object-cover border border-blue-300 shrink-0"
+                  className="w-8 h-8 rounded-full object-cover border border-blue-300 shrink-0"
                 />
               ) : (
-                <div className="w-9 h-9 rounded-full bg-blue-800 flex items-center justify-center shrink-0">
+                <div className="w-8 h-8 rounded-full bg-blue-800 flex items-center justify-center shrink-0">
                   <UserCheck className="w-4 h-4 text-blue-200" />
                 </div>
               )}
               <div className="min-w-0">
-                <p className="text-sm font-extrabold truncate">
+                <p className="text-xs font-extrabold truncate">
                   {assignedAgent ? assignedAgent.name : 'Live Support'}
                 </p>
-                <p className="text-xs text-blue-200 truncate">
-                  {assignedAgent ? 'Assigned Support Agent' : 'Connecting shortly'}
+                <p className="text-[11px] text-blue-200 truncate">
+                  {assignedAgent ? 'Assigned Agent' : 'Assigning shortly'}
                 </p>
               </div>
             </div>
@@ -176,15 +175,15 @@ export default function LiveSupportWidget() {
             <button
               type="button"
               onClick={() => setOpen(false)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold shrink-0 whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold shrink-0"
             >
               <span>Collapse</span>
-              <ChevronDown className="w-3.5 h-3.5" />
+              <ChevronDown className="w-3 h-3" />
             </button>
           </div>
 
-          <div className="p-3.5 space-y-2.5 bg-slate-50">
-            <div className="text-center text-xs font-semibold text-slate-600 bg-white border border-slate-200 rounded-xl px-3 py-2">
+          <div className="p-3 space-y-2 bg-slate-50">
+            <div className="text-center text-[11px] font-semibold text-slate-600 bg-white border border-slate-200 rounded-xl px-2.5 py-1.5">
               A live support agent will be assigned to you shortly.
             </div>
 
@@ -193,35 +192,30 @@ export default function LiveSupportWidget() {
                 <img
                   src={assignedAgent.photo}
                   alt={assignedAgent.name}
-                  className="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0 mt-0.5"
+                  className="w-6 h-6 rounded-full object-cover border border-slate-200 shrink-0 mt-0.5"
                 />
-                <div className="bg-white border border-slate-200 rounded-2xl rounded-tl-sm px-3 py-2 text-xs text-slate-800">
-                  <span className="font-bold text-blue-900 block mb-0.5">
+                <div className="bg-white border border-slate-200 rounded-2xl rounded-tl-sm px-2.5 py-1.5 text-xs text-slate-800">
+                  <span className="font-bold text-blue-900 block text-[11px]">
                     {assignedAgent.name}
                   </span>
-                  Hello, I&apos;m {assignedAgent.name} from Elderlycare UK Live Support. How can I
-                  help you?
+                  Hello, I&apos;m {assignedAgent.name}. How can I help?
                 </div>
               </div>
             )}
 
-            {assigning && (
-              <p className="text-xs text-slate-500 text-center">Assigning agent...</p>
-            )}
-
-            {messages.slice(-6).map((msg) => {
-              const isAdminOrAgent = msg.sender === 'admin' || msg.sender === 'agent';
-              if (isAdminOrAgent) {
+            {messages.slice(-5).map((msg) => {
+              const isAgent = msg.sender === 'admin' || msg.sender === 'agent';
+              if (isAgent) {
                 const agent = assignedAgent || SUPPORT_AGENTS[0];
                 return (
                   <div key={msg.id} className="flex items-start gap-2">
                     <img
                       src={msg.agentPhoto || agent.photo}
                       alt={msg.agentName || agent.name}
-                      className="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0 mt-0.5"
+                      className="w-6 h-6 rounded-full object-cover border border-slate-200 shrink-0 mt-0.5"
                     />
-                    <div className="bg-white border border-slate-200 rounded-2xl rounded-tl-sm px-3 py-2 text-xs text-slate-800 max-w-[82%]">
-                      <span className="font-bold text-blue-900 block mb-0.5">
+                    <div className="bg-white border border-slate-200 rounded-2xl rounded-tl-sm px-2.5 py-1.5 text-xs text-slate-800 max-w-[82%]">
+                      <span className="font-bold text-blue-900 block text-[11px]">
                         {msg.agentName || agent.name}
                       </span>
                       {msg.text}
@@ -231,7 +225,7 @@ export default function LiveSupportWidget() {
               }
               return (
                 <div key={msg.id} className="flex justify-end">
-                  <div className="bg-blue-700 text-white rounded-2xl rounded-tr-sm px-3 py-2 text-xs max-w-[82%]">
+                  <div className="bg-blue-700 text-white rounded-2xl rounded-tr-sm px-2.5 py-1.5 text-xs max-w-[82%]">
                     {msg.text}
                   </div>
                 </div>
@@ -241,21 +235,21 @@ export default function LiveSupportWidget() {
 
           <form
             onSubmit={handleSend}
-            className="p-2.5 bg-white border-t border-slate-200 flex items-center gap-2"
+            className="p-2 bg-white border-t border-slate-200 flex items-center gap-1.5"
           >
             <input
               type="text"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
               placeholder="Write a message..."
-              className="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="flex-1 px-3 py-1.5 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
             <button
               type="submit"
               aria-label="Send message"
               className="p-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white transition shrink-0"
             >
-              <Send className="w-4 h-4" />
+              <Send className="w-3.5 h-3.5" />
             </button>
           </form>
         </div>
