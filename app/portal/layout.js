@@ -1,4 +1,4 @@
-export const metadata = {
+Export const metadata = {
   title: 'Applicant Portal | Elderlycare UK',
   description: 'Applicant Portal',
 };
@@ -17,3 +17,4 @@ export default function PortalLayout({ children }) {
     </div>
   );
 }
+.
