@@ -198,15 +198,8 @@ function PortalContent() {
       const code = err?.code || err?.message || '';
       if (code.includes('auth/email-already-in-use')) {
         setAuthError(MSG_ACCOUNT_EXISTS);
-      } else if (
-        code.includes('PERMISSION_DENIED') ||
-        code.includes('permission_denied') ||
-        code.includes('network-request-failed') ||
-        code.includes('unavailable')
-      ) {
-        setAuthError(MSG_TEMPORARY_ISSUE);
       } else {
-        setAuthError(MSG_TEMPORARY_ISSUE);
+        setAuthError(`${MSG_TEMPORARY_ISSUE} (${code || 'unknown'})`);
       }
     } finally {
       setAuthSubmitting(false);
@@ -260,7 +253,7 @@ function PortalContent() {
           setAuthError(MSG_WRONG_PASSWORD);
         }
       } else {
-        setAuthError(MSG_TEMPORARY_ISSUE);
+        setAuthError(`${MSG_TEMPORARY_ISSUE} (${code || 'unknown'})`);
       }
     } finally {
       setAuthSubmitting(false);
