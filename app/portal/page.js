@@ -139,6 +139,9 @@ function PortalContent() {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
+      if (firebaseUser) {
+        setSetupBanner(false);
+      }
       setAuthLoading(false);
     });
     return () => unsub();
@@ -451,7 +454,7 @@ function PortalContent() {
     const isLocked = activeGuard.lockedUntil > nowMs;
 
     return (
-      <div className="py-8 sm:py-12">
+      <div className="py-6 sm:py-10">
         <div className="max-w-lg mx-auto px-4 sm:px-6">
           {setupBanner && (
             <div className="mb-5 p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-950 space-y-1">
@@ -459,7 +462,7 @@ function PortalContent() {
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span>Application Submitted</span>
               </p>
-              <p className="text-xs sm:text-sm text-emerald-800">
+              <p className="text-sm text-emerald-800">
                 Create your portal password for <strong className="break-all">{email}</strong>.
               </p>
             </div>
@@ -500,7 +503,7 @@ function PortalContent() {
             </div>
 
             {authError && (
-              <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs sm:text-sm text-red-800 font-medium space-y-2">
+              <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-sm text-red-800 font-medium space-y-2">
                 <p>{authError}</p>
                 {authError === MSG_NO_APPLICATION && (
                   <Link
@@ -515,7 +518,7 @@ function PortalContent() {
             )}
 
             {attemptNotice && (
-              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs sm:text-sm text-amber-950 font-semibold">
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-950 font-semibold">
                 {attemptNotice}
               </div>
             )}
@@ -535,7 +538,7 @@ function PortalContent() {
                   onChange={(e) => setEmail(e.target.value)}
                   readOnly={setupBanner && Boolean(email)}
                   placeholder="Enter your application email"
-                  className={`w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                  className={`w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-base text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 ${
                     setupBanner && email ? 'bg-slate-100 font-semibold' : 'bg-white'
                   }`}
                 />
@@ -561,7 +564,7 @@ function PortalContent() {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Enter password"
-                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-300 text-base text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                   <button
                     type="button"
@@ -586,7 +589,7 @@ function PortalContent() {
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
                       placeholder="Confirm password"
-                      className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-300 text-base text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
                     />
                     <button
                       type="button"
@@ -629,7 +632,7 @@ function PortalContent() {
 
   if (verificationActive) {
     return (
-      <div className="py-8 sm:py-12">
+      <div className="py-6 sm:py-10">
         <style jsx>{`
           @keyframes scanSweep {
             0% {
@@ -651,6 +654,9 @@ function PortalContent() {
             {verificationStep === 'live_check' && (
               <>
                 <h2 className="text-xl sm:text-2xl font-extrabold text-slate-950">Live Check</h2>
+                <p className="text-sm sm:text-base text-slate-700">
+                  Take a clear live photo to verify your identity before opening your portal.
+                </p>
                 <input
                   ref={scanCameraInputRef}
                   type="file"
@@ -793,10 +799,10 @@ function PortalContent() {
         ) : (
           <div className="grid lg:grid-cols-12 gap-6 items-start">
             <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5 min-w-0">
-              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
-                <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-950 flex items-center gap-2 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                <h2 className="text-xl sm:text-2xl font-extrabold text-slate-950 flex items-center gap-2">
                   <Clock className="w-6 h-6 text-blue-700 shrink-0" />
-                  <span className="truncate">Application Status</span>
+                  <span>Application Status</span>
                 </h2>
                 <span className="text-xs font-mono font-bold text-slate-700 bg-slate-100 px-2.5 py-1 rounded-md shrink-0 whitespace-nowrap">
                   ID: {shortRefId}
@@ -911,6 +917,20 @@ function PortalContent() {
                         <span className="flex items-center gap-2">
                           <FileText className="w-4 h-4 text-blue-700 shrink-0" />
                           <span>Curriculum Vitae (CV)</span>
+                        </span>
+                        <span className="underline">Open</span>
+                      </a>
+                    )}
+                    {application.qualificationUrl && (
+                      <a
+                        href={application.qualificationUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between px-3 py-2.5 rounded-lg border border-slate-200 hover:border-blue-500 hover:bg-blue-50 text-xs sm:text-sm font-bold text-blue-900 transition"
+                      >
+                        <span className="flex items-center gap-2">
+                          <FileText className="w-4 h-4 text-blue-700 shrink-0" />
+                          <span>Care / Nursing Certificate</span>
                         </span>
                         <span className="underline">Open</span>
                       </a>
