@@ -50,10 +50,10 @@ export default function AdminPage() {
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
         <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 flex items-center justify-between gap-3">
-          <h1 className="text-lg sm:text-xl font-extrabold text-slate-950">Admin Dashboard</h1>
+          <h1 className="text-lg sm:text-xl font-extrabold text-slate-950">Admin</h1>
           <Link
             href="/admin/support"
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-bold transition shrink-0"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-bold transition shrink-0 whitespace-nowrap"
           >
             <MessageSquare className="w-4 h-4 shrink-0" />
             <span>Live Support</span>
@@ -100,7 +100,7 @@ export default function AdminPage() {
           </div>
 
           <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
-            <h2 className="text-base font-extrabold text-slate-950">Applicant Overview</h2>
+            <h2 className="text-base font-extrabold text-slate-950">Applicant Details</h2>
             {!selectedApp ? (
               <p className="text-xs sm:text-sm text-slate-500">Select an applicant.</p>
             ) : (
@@ -125,7 +125,7 @@ export default function AdminPage() {
                       href={selectedApp.passportUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-800"
+                      className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-800 whitespace-nowrap"
                     >
                       Passport
                     </a>
@@ -135,7 +135,7 @@ export default function AdminPage() {
                       href={selectedApp.cvUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-800"
+                      className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-800 whitespace-nowrap"
                     >
                       CV
                     </a>
@@ -143,9 +143,9 @@ export default function AdminPage() {
                   <button
                     type="button"
                     onClick={() => handleMarkCosPaid(selectedApp)}
-                    className="px-3.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold"
+                    className="px-3.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold whitespace-nowrap"
                   >
-                    Mark CoS Paid
+                    Mark Paid
                   </button>
                 </div>
               </>
