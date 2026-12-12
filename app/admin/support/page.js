@@ -8,15 +8,14 @@ import { ArrowLeft } from 'lucide-react';
 
 export default function AdminLiveSupportPage() {
   const [category, setCategory] = useState('visitors');
-  const [threads, setThreads] = useState([]);
+  const [threadMap, setThreadMap] = useState({});
+  const [chatMap, setChatMap] = useState({});
   const [applicantEmails, setApplicantEmails] = useState(new Set());
   const [activeThreadId, setActiveThreadId] = useState('');
-  const [messages, setMessages] = useState([]);
   const [replyText, setReplyText] = useState('');
 
   useEffect(() => {
-    const appsRef = ref(db, 'applications');
-    const unsubApps = onValue(appsRef, (snap) => {
+    const unsubApps = onValue(ref(db, 'applications'), (snap) => {
       const val = snap.val() || {};
       const emails = new Set(
         Object.values(val)
@@ -26,42 +25,60 @@ export default function AdminLiveSupportPage() {
       setApplicantEmails(emails);
     });
 
-    const threadsRef = ref(db, 'supportThreads');
-    const unsubThreads = onValue(threadsRef, (snap) => {
-      const val = snap.val() || {};
-      const list = Object.entries(val)
-        .map(([threadId, item]) => ({ threadId, ...item }))
-        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-      setThreads(list);
+    const unsubThreads = onValue(ref(db, 'supportThreads'), (snap) => {
+      setThreadMap(snap.val() || {});
+    });
+
+    const unsubChats = onValue(ref(db, 'chats'), (snap) => {
+      setChatMap(snap.val() || {});
     });
 
     return () => {
       unsubApps();
       unsubThreads();
+      unsubChats();
     };
   }, []);
 
-  const filteredThreads = threads.filter((t) => {
+  // Merge both supportThreads and raw chats so no conversation is ever missed
+  const allThreadIds = Array.from(
+    new Set([...Object.keys(threadMap), ...Object.keys(chatMap)])
+  );
+
+  const mergedThreads = allThreadIds
+    .map((id) => {
+      const meta = threadMap[id] || {};
+      const msgsObj = chatMap[id]?.messages || {};
+      const msgsList = Object.entries(msgsObj)
+        .map(([msgId, m]) => ({ id: msgId, ...m }))
+        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+      const lastMsg = msgsList[msgsList.length - 1];
+      const inferredEmail =
+        meta.visitorEmail ||
+        msgsList.find((m) => m.senderEmail)?.senderEmail ||
+        '';
+
+      return {
+        threadId: id,
+        visitorLabel: meta.visitorLabel || inferredEmail || `Visitor (${id.slice(-6)})`,
+        visitorEmail: inferredEmail,
+        agentName: meta.agentName || lastMsg?.agentName || 'Agent',
+        agentPhoto: meta.agentPhoto || '/Elderlycarevid/Elizabeth.jpg',
+        lastMessage: meta.lastMessage || lastMsg?.text || 'New conversation',
+        updatedAt: meta.updatedAt || lastMsg?.createdAt || 0,
+        messages: msgsList,
+      };
+    })
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+
+  const filteredThreads = mergedThreads.filter((t) => {
     const email = (t.visitorEmail || '').trim().toLowerCase();
-    const isApplicant = Boolean(email && applicantEmails.has(email));
+    const isApplicant =
+      Boolean(email && applicantEmails.has(email)) || t.threadId.startsWith('user_');
     return category === 'applicants' ? isApplicant : !isApplicant;
   });
 
-  useEffect(() => {
-    if (!activeThreadId) {
-      setMessages([]);
-      return;
-    }
-    const chatRef = ref(db, `chats/${activeThreadId}/messages`);
-    const unsub = onValue(chatRef, (snap) => {
-      const val = snap.val() || {};
-      const list = Object.entries(val)
-        .map(([id, msg]) => ({ id, ...msg }))
-        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
-      setMessages(list);
-    });
-    return () => unsub();
-  }, [activeThreadId]);
+  const activeThread = mergedThreads.find((t) => t.threadId === activeThreadId) || null;
 
   const handleSendReply = async (e) => {
     e.preventDefault();
@@ -69,11 +86,10 @@ export default function AdminLiveSupportPage() {
     if (!text || !activeThreadId) return;
     setReplyText('');
 
-    const currentThread = threads.find((t) => t.threadId === activeThreadId);
     await push(ref(db, `chats/${activeThreadId}/messages`), {
       sender: 'admin',
-      agentName: currentThread?.agentName || 'Support Desk',
-      agentPhoto: currentThread?.agentPhoto || '/Elderlycarevid/Elizabeth.jpg',
+      agentName: activeThread?.agentName || 'Support Desk',
+      agentPhoto: activeThread?.agentPhoto || '/Elderlycarevid/Elizabeth.jpg',
       text,
       createdAt: Date.now(),
     });
@@ -82,8 +98,6 @@ export default function AdminLiveSupportPage() {
       updatedAt: Date.now(),
     });
   };
-
-  const activeThread = threads.find((t) => t.threadId === activeThreadId);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -150,14 +164,12 @@ export default function AdminLiveSupportPage() {
                 >
                   <div className="min-w-0">
                     <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
-                      {t.visitorLabel || t.threadId}
+                      {t.visitorLabel}
                     </p>
-                    <p className="text-xs text-slate-500 truncate">
-                      {t.lastMessage || 'No messages yet'}
-                    </p>
+                    <p className="text-xs text-slate-500 truncate">{t.lastMessage}</p>
                   </div>
                   <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700 shrink-0">
-                    {t.agentName || 'Agent'}
+                    {t.agentName}
                   </span>
                 </button>
               ))
@@ -168,13 +180,13 @@ export default function AdminLiveSupportPage() {
             <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 rounded-t-2xl">
               <h2 className="text-sm font-extrabold text-slate-900 truncate">
                 {activeThread
-                  ? `${activeThread.visitorLabel} · ${activeThread.agentName || 'Agent'}`
+                  ? `${activeThread.visitorLabel} · ${activeThread.agentName}`
                   : 'Select a conversation'}
               </h2>
             </div>
 
             <div className="p-4 space-y-2.5 overflow-y-auto max-h-[360px] min-h-[220px]">
-              {messages.map((m) => (
+              {(activeThread?.messages || []).map((m) => (
                 <div
                   key={m.id}
                   className={`p-3 rounded-xl text-xs sm:text-sm max-w-[85%] ${
