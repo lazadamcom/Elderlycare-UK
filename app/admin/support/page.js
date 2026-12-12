@@ -55,7 +55,9 @@ export default function AdminLiveSupportPage() {
     const chatRef = ref(db, `chats/${activeThreadId}/messages`);
     const unsub = onValue(chatRef, (snap) => {
       const val = snap.val() || {};
-      const list = Object.entries(val).map(([id, msg]) => ({ id, ...msg }));
+      const list = Object.entries(val)
+        .map(([id, msg]) => ({ id, ...msg }))
+        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
       setMessages(list);
     });
     return () => unsub();
