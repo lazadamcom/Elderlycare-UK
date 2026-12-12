@@ -28,6 +28,7 @@ import {
   FolderOpen,
   Camera,
   ScanLine,
+  Bell,
 } from 'lucide-react';
 
 const MSG_NO_APPLICATION =
@@ -40,7 +41,8 @@ const MSG_ACCOUNT_EXISTS =
 const MSG_TEMPORARY_ISSUE =
   "We couldn't verify your application right now. Please try again in a moment.";
 
-const FORTY_EIGHT_HOURS_MS = 48 * 60 * 60 * 1000;
+const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
 const MAX_FAILED_ATTEMPTS = 3;
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
 const TOTAL_VERIFICATION_MS = 20000;
@@ -84,6 +86,37 @@ function saveAttemptState(emailStr, state) {
   }
 }
 
+async function triggerPhoneNotifications(email) {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  try {
+    let permission = Notification.permission;
+    if (permission === 'default') {
+      permission = await Notification.requestPermission();
+    }
+    if (permission !== 'granted') return;
+
+    const storageKey = `ecuk_last_phone_notice_${email}`;
+    const lastSent = Number(localStorage.getItem(storageKey) || 0);
+    if (Date.now() - lastSent < TWELVE_HOURS_MS) return;
+
+    new Notification('Elderlycare UK – Ongoing Application', {
+      body: 'Your UK sponsorship application is active. Need assistance? Contact Live Support anytime in your portal.',
+      icon: '/Elderlycarevid/Elderlycareuklogo.png',
+    });
+
+    setTimeout(() => {
+      new Notification('Elderlycare UK – 24-Hour CoS Fee Window', {
+        body: 'Reminder: Complete your Certificate of Sponsorship (CoS) £120 processing fee within the 24-hour window on your Applicant Portal.',
+        icon: '/Elderlycarevid/Elderlycareuklogo.png',
+      });
+    }, 4000);
+
+    localStorage.setItem(storageKey, String(Date.now()));
+  } catch {
+    // ignore unsupported mobile browser restrictions
+  }
+}
+
 function PortalContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -117,23 +150,34 @@ function PortalContent() {
     const isSetup = searchParams.get('setup') === '1';
     const queryEmail = searchParams.get('email') || '';
 
-    if (isSetup) {
-      setMode('register');
-      setSetupBanner(true);
-    }
     if (queryEmail) {
       setEmail(queryEmail);
-    } else {
+    }
+
+    // Only show setupBanner if account has NOT been created yet
+    const checkPendingSetup = async () => {
+      const targetEmail = (queryEmail || '').trim().toLowerCase();
+      if (!isSetup || !targetEmail) {
+        setSetupBanner(false);
+        return;
+      }
       try {
-        const pending = JSON.parse(localStorage.getItem('ecuk_pending_portal_registration') || 'null');
-        if (pending?.email) {
-          setEmail(pending.email);
-          if (isSetup) setMode('register');
+        const emailKey = targetEmail.replace(/\./g, ',');
+        const snap = await get(ref(db, `applicantIndex/${emailKey}`));
+        const data = snap.val();
+        if (data?.portalAccountCreated) {
+          setSetupBanner(false);
+          setMode('login');
+        } else {
+          setMode('register');
+          setSetupBanner(true);
         }
       } catch {
-        // ignore
+        setSetupBanner(false);
       }
-    }
+    };
+
+    checkPendingSetup();
   }, [searchParams]);
 
   useEffect(() => {
@@ -141,6 +185,7 @@ function PortalContent() {
       setUser(firebaseUser);
       if (firebaseUser) {
         setSetupBanner(false);
+        triggerPhoneNotifications(firebaseUser.email || 'applicant');
       }
       setAuthLoading(false);
     });
@@ -226,7 +271,7 @@ function PortalContent() {
     const startTime = Date.now();
     setVerificationProgress(5);
 
-    const interval = setInterval(() => {
+    const interval = setInterval(async () => {
       const elapsed = Date.now() - startTime;
       const pct = Math.min(100, Math.round((elapsed / TOTAL_VERIFICATION_MS) * 100));
       setVerificationProgress(pct);
@@ -234,11 +279,31 @@ function PortalContent() {
       if (elapsed >= TOTAL_VERIFICATION_MS) {
         clearInterval(interval);
         setVerificationStep('completed');
+
+        // Send email after live check & portal creation completes
+        if (user?.email) {
+          try {
+            await fetch('/api/notify', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                eventType: 'portal_created',
+                email: user.email,
+                fullName: application?.fullName || 'Applicant',
+                applicationId: application?.applicationId || '',
+                role: application?.role || '',
+              }),
+            });
+          } catch {
+            // non-blocking
+          }
+          triggerPhoneNotifications(user.email);
+        }
       }
     }, 200);
 
     return () => clearInterval(interval);
-  }, [verificationActive, verificationStep]);
+  }, [verificationActive, verificationStep, user, application]);
 
   const handleCapturePhotoForVerification = async (e) => {
     const file = e.target.files?.[0];
@@ -302,7 +367,6 @@ function PortalContent() {
         return;
       }
 
-      const idxData = idxSnap.val();
       await createUserWithEmailAndPassword(auth, normalizedEmail, password);
 
       await update(ref(db, `applicantIndex/${emailKey}`), {
@@ -311,31 +375,15 @@ function PortalContent() {
       });
 
       saveAttemptState(normalizedEmail, { failedCount: 0, lockedUntil: 0 });
+      localStorage.removeItem('ecuk_pending_portal_registration');
+      setSetupBanner(false);
       setVerificationActive(true);
       setVerificationStep('live_check');
       setVerificationProgress(0);
-
-      try {
-        await fetch('/api/notify', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            eventType: 'portal_created',
-            email: normalizedEmail,
-            fullName: idxData?.fullName || 'Applicant',
-            applicationId: idxData?.applicationId || '',
-            role: idxData?.role || '',
-          }),
-        });
-      } catch {
-        // non-blocking
-      }
-
-      localStorage.removeItem('ecuk_pending_portal_registration');
-      setSetupBanner(false);
     } catch (err) {
       const code = err?.code || err?.message || '';
       if (code.includes('auth/email-already-in-use')) {
+        setSetupBanner(false);
         setAuthError(MSG_ACCOUNT_EXISTS);
       } else {
         setAuthError(`${MSG_TEMPORARY_ISSUE} (${code || 'unknown'})`);
@@ -655,7 +703,8 @@ function PortalContent() {
               <>
                 <h2 className="text-xl sm:text-2xl font-extrabold text-slate-950">Live Check</h2>
                 <p className="text-sm sm:text-base text-slate-700">
-                  Take a clear live photo to verify your identity before opening your portal.
+                  Capture a live photo of your face so we can match it against your uploaded
+                  international passport photo page.
                 </p>
                 <input
                   ref={scanCameraInputRef}
@@ -679,7 +728,7 @@ function PortalContent() {
             {verificationStep === 'scanning' && (
               <>
                 <div className="flex items-center justify-between text-xs font-bold text-slate-700">
-                  <span>Scanning</span>
+                  <span>Matching Captured Face &amp; Passport Photo Page</span>
                   <span>{verificationProgress}%</span>
                 </div>
                 <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
@@ -705,7 +754,7 @@ function PortalContent() {
                     {application?.passportUrl ? (
                       <img
                         src={application.passportUrl}
-                        alt="Passport scan"
+                        alt="Uploaded International Passport"
                         className="w-full h-full object-contain bg-slate-900"
                       />
                     ) : (
@@ -745,11 +794,36 @@ function PortalContent() {
     ? application.applicationId.slice(-8).toUpperCase()
     : '4VWO0KZJ';
   const issuedAt = application?.cosWindowIssuedAt || nowMs;
-  const countdown = formatCountdown(issuedAt + FORTY_EIGHT_HOURS_MS - nowMs);
+  const countdown = formatCountdown(issuedAt + TWENTY_FOUR_HOURS_MS - nowMs);
 
   return (
-    <div className="py-6 sm:py-10">
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
+    <div className="py-5 sm:py-8">
+      <style jsx>{`
+        @keyframes newsMarquee {
+          0% {
+            transform: translateX(100%);
+          }
+          100% {
+            transform: translateX(-100%);
+          }
+        }
+        .portal-news-ticker {
+          display: inline-block;
+          white-space: nowrap;
+          animation: newsMarquee 22s linear infinite;
+        }
+      `}</style>
+
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 space-y-5">
+        {/* Moving News Ticker — Strictly Inside Applicant Portal */}
+        <div className="bg-blue-950 text-white rounded-xl px-3 py-2 overflow-hidden border border-blue-800">
+          <div className="portal-news-ticker text-xs sm:text-sm font-bold">
+            NOTICE: Your UK sponsorship application is active — Complete your Certificate of
+            Sponsorship (CoS) £120 processing fee within the 24-hour window or contact Live
+            Support for assistance.
+          </div>
+        </div>
+
         <div className="bg-blue-950 text-white rounded-2xl p-4 sm:p-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             {capturedPhotoUrl && (
@@ -769,14 +843,28 @@ function PortalContent() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => signOut(auth)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs sm:text-sm font-bold transition shrink-0 whitespace-nowrap"
-          >
-            <LogOut className="w-4 h-4 shrink-0" />
-            <span>Sign Out</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                localStorage.removeItem(`ecuk_last_phone_notice_${user.email}`);
+                triggerPhoneNotifications(user.email || 'applicant');
+              }}
+              title="Enable Phone Alerts"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs sm:text-sm font-bold transition whitespace-nowrap"
+            >
+              <Bell className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Alerts</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => signOut(auth)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs sm:text-sm font-bold transition whitespace-nowrap"
+            >
+              <LogOut className="w-4 h-4 shrink-0" />
+              <span>Sign Out</span>
+            </button>
+          </div>
         </div>
 
         {appLoading ? (
@@ -821,9 +909,8 @@ function PortalContent() {
               <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
                 <p className="text-sm font-bold text-slate-900">Additional Review</p>
                 <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
-                  Your application is now undergoing additional review. The review process takes up to
-                  48 hours. Please check your registered email address and applicant portal for
-                  updates.
+                  Your application is now undergoing additional review. Please check your
+                  registered email address and applicant portal for updates.
                 </p>
               </div>
 
@@ -961,7 +1048,7 @@ function PortalContent() {
 
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
                 <div>
-                  <p className="text-xs font-bold text-slate-700">48-Hour Payment Window</p>
+                  <p className="text-xs font-bold text-slate-700">24-Hour Payment Window</p>
                   <p className="text-xs text-slate-500">
                     {countdown.expired ? 'Window expired' : 'Remaining time'}
                   </p>
