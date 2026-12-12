@@ -234,41 +234,6 @@ export default function Navbar() {
                 );
               })}
             </div>
-
-            <div className="space-y-2">
-              <p className="text-xs font-bold uppercase tracking-wider text-blue-700 px-3">
-                Quick Sections
-              </p>
-              <Link
-                href="/#dementia-broadcast"
-                onClick={() => setMenuOpen(false)}
-                className="block px-4 py-3 rounded-xl text-base font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-900"
-              >
-                Dr. Elizabeth Smith – Dementia Awareness Broadcast
-              </Link>
-              <Link
-                href="/#founder-memorial"
-                onClick={() => setMenuOpen(false)}
-                className="block px-4 py-3 rounded-xl text-base font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-900"
-              >
-                In Loving Memory of Our Founder (John Gerard)
-              </Link>
-              <Link
-                href="/#recognition-gallery"
-                onClick={() => setMenuOpen(false)}
-                className="block px-4 py-3 rounded-xl text-base font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-900"
-              >
-                Top 100 UK Care Homes &amp; Caregiver Gallery
-              </Link>
-              <Link
-                href="/#official-footer"
-                onClick={() => setMenuOpen(false)}
-                className="block px-4 py-3 rounded-xl text-base font-semibold text-slate-700 hover:bg-blue-50 hover:text-blue-900"
-              >
-                Manchester Headquarters &amp; Official Contact
-              </Link>
-            </div>
-          </div>
         </div>
       )}
     </header>
