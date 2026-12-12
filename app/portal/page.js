@@ -2,11 +2,10 @@
 
 import { useState, useEffect, useRef, Suspense } from 'react';
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
-  sendPasswordResetEmail,
   onAuthStateChanged,
   signOut,
 } from 'firebase/auth';
@@ -45,11 +44,6 @@ const FORTY_EIGHT_HOURS_MS = 48 * 60 * 60 * 1000;
 const MAX_FAILED_ATTEMPTS = 3;
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
 const TOTAL_VERIFICATION_MS = 20000;
-
-function isValidPhoneNumber(value) {
-  const digitsOnly = (value || '').replace(/\D/g, '');
-  return digitsOnly.length >= 7 && digitsOnly.length <= 15 && /^[+\d\s()-]+$/.test(value || '');
-}
 
 function formatCountdown(remainingMs) {
   if (remainingMs <= 0) {
@@ -91,13 +85,12 @@ function saveAttemptState(emailStr, state) {
 }
 
 function PortalContent() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const [user, setUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [mode, setMode] = useState('login');
   const [email, setEmail] = useState('');
-  const [phoneInput, setPhoneInput] = useState('');
-  const [phoneError, setPhoneError] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -105,8 +98,6 @@ function PortalContent() {
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState('');
   const [attemptNotice, setAttemptNotice] = useState('');
-  const [resetMessage, setResetMessage] = useState('');
-  const [resetSending, setResetSending] = useState(false);
   const [setupBanner, setSetupBanner] = useState(false);
 
   const [verificationActive, setVerificationActive] = useState(false);
@@ -184,9 +175,6 @@ function PortalContent() {
             }
             if (val.profilePhotoUrl) {
               setCapturedPhotoUrl((prev) => prev || val.profilePhotoUrl);
-            }
-            if (val.phone) {
-              setPhoneInput((prev) => prev || val.phone);
             }
           }
           unsubRecord = onValue(appRef, (snap) => {
@@ -285,17 +273,11 @@ function PortalContent() {
   const handleRegister = async (e) => {
     e.preventDefault();
     setAuthError('');
-    setPhoneError('');
     setAttemptNotice('');
-    setResetMessage('');
     const normalizedEmail = email.trim().toLowerCase();
 
     if (!normalizedEmail) {
       setAuthError(MSG_NO_APPLICATION);
-      return;
-    }
-    if (phoneInput && !isValidPhoneNumber(phoneInput)) {
-      setPhoneError('Phone number is incorrect.');
       return;
     }
     if (password.length < 6) {
@@ -324,12 +306,6 @@ function PortalContent() {
         portalAccountCreated: true,
         portalCreatedAt: Date.now(),
       });
-
-      if (phoneInput && idxData?.applicationId) {
-        await update(ref(db, `applications/${idxData.applicationId}`), {
-          phone: phoneInput.trim(),
-        });
-      }
 
       saveAttemptState(normalizedEmail, { failedCount: 0, lockedUntil: 0 });
       setVerificationActive(true);
@@ -388,7 +364,6 @@ function PortalContent() {
     e.preventDefault();
     setAuthError('');
     setAttemptNotice('');
-    setResetMessage('');
     const normalizedEmail = email.trim().toLowerCase();
 
     if (!normalizedEmail) {
@@ -435,18 +410,15 @@ function PortalContent() {
         idxData = null;
       }
 
-      if (code.includes('auth/user-not-found')) {
+      if (code.includes('auth/user-not-found') && idxData && !idxData.portalAccountCreated) {
         setAuthError(MSG_NO_PASSWORD_YET);
       } else if (
         code.includes('auth/wrong-password') ||
-        code.includes('auth/invalid-credential')
+        code.includes('auth/invalid-credential') ||
+        code.includes('auth/user-not-found')
       ) {
-        if (code.includes('auth/invalid-credential') && idxData && !idxData.portalAccountCreated) {
-          setAuthError(MSG_NO_PASSWORD_YET);
-        } else {
-          setAuthError(MSG_WRONG_PASSWORD);
-          recordFailedLoginAttempt(normalizedEmail);
-        }
+        setAuthError(MSG_WRONG_PASSWORD);
+        recordFailedLoginAttempt(normalizedEmail);
       } else {
         setAuthError(`${MSG_TEMPORARY_ISSUE} (${code || 'unknown'})`);
       }
@@ -455,25 +427,15 @@ function PortalContent() {
     }
   };
 
-  const handleForgotPassword = async () => {
-    setResetMessage('');
+  const handleForgotPassword = () => {
     setAuthError('');
+    setAttemptNotice('');
     const normalizedEmail = email.trim().toLowerCase();
-    if (!normalizedEmail) {
-      setAuthError('Enter your email address first, then select Forgot Password?.');
-      return;
-    }
-    setResetSending(true);
-    try {
-      await sendPasswordResetEmail(auth, normalizedEmail);
-      saveAttemptState(normalizedEmail, { failedCount: 0, lockedUntil: 0 });
-      setAttemptNotice('');
-      setResetMessage(`Password reset instructions sent to ${normalizedEmail}.`);
-    } catch {
-      setAuthError('Unable to send password reset email right now.');
-    } finally {
-      setResetSending(false);
-    }
+    router.push(
+      normalizedEmail
+        ? `/portal/reset-password?email=${encodeURIComponent(normalizedEmail)}`
+        : '/portal/reset-password'
+    );
   };
 
   if (authLoading) {
@@ -515,7 +477,6 @@ function PortalContent() {
                   setMode('login');
                   setAuthError('');
                   setAttemptNotice('');
-                  setResetMessage('');
                 }}
                 className={`py-2 px-3 rounded-lg text-sm font-bold transition whitespace-nowrap ${
                   mode === 'login' ? 'bg-white text-blue-900 shadow-xs' : 'text-slate-600'
@@ -529,7 +490,6 @@ function PortalContent() {
                   setMode('register');
                   setAuthError('');
                   setAttemptNotice('');
-                  setResetMessage('');
                 }}
                 className={`py-2 px-3 rounded-lg text-sm font-bold transition whitespace-nowrap ${
                   mode === 'register' ? 'bg-white text-blue-900 shadow-xs' : 'text-slate-600'
@@ -560,12 +520,6 @@ function PortalContent() {
               </div>
             )}
 
-            {resetMessage && (
-              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-emerald-900 font-semibold">
-                {resetMessage}
-              </div>
-            )}
-
             <form
               onSubmit={mode === 'register' ? handleRegister : handleLogin}
               className="space-y-4"
@@ -587,36 +541,16 @@ function PortalContent() {
                 />
               </div>
 
-              {mode === 'register' && (
-                <div>
-                  <label className="block text-sm font-bold text-slate-900 mb-1">Phone</label>
-                  <input
-                    type="tel"
-                    value={phoneInput}
-                    onChange={(e) => {
-                      setPhoneInput(e.target.value);
-                      setPhoneError('');
-                    }}
-                    placeholder="Enter phone number"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                  />
-                  {phoneError && (
-                    <p className="mt-1 text-xs font-semibold text-red-700">{phoneError}</p>
-                  )}
-                </div>
-              )}
-
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <label className="block text-sm font-bold text-slate-900">Password</label>
                   {mode === 'login' && (
                     <button
                       type="button"
-                      disabled={resetSending}
                       onClick={handleForgotPassword}
                       className="text-xs font-bold text-blue-700 hover:text-blue-900 underline shrink-0 whitespace-nowrap"
                     >
-                      {resetSending ? 'Sending...' : 'Forgot Password?'}
+                      Forgot Password?
                     </button>
                   )}
                 </div>
@@ -927,12 +861,6 @@ function PortalContent() {
                       </dd>
                     </div>
                     <div>
-                      <dt className="text-slate-500 font-semibold">Employment Status</dt>
-                      <dd className="font-bold text-slate-900 mt-0.5">
-                        {application.employmentStatus}
-                      </dd>
-                    </div>
-                    <div>
                       <dt className="text-slate-500 font-semibold">Role</dt>
                       <dd className="font-bold text-slate-900 mt-0.5">{application.role}</dd>
                     </div>
@@ -983,20 +911,6 @@ function PortalContent() {
                         <span className="flex items-center gap-2">
                           <FileText className="w-4 h-4 text-blue-700 shrink-0" />
                           <span>Curriculum Vitae (CV)</span>
-                        </span>
-                        <span className="underline">Open</span>
-                      </a>
-                    )}
-                    {application.qualificationUrl && (
-                      <a
-                        href={application.qualificationUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center justify-between px-3 py-2.5 rounded-lg border border-slate-200 hover:border-blue-500 hover:bg-blue-50 text-xs sm:text-sm font-bold text-blue-900 transition"
-                      >
-                        <span className="flex items-center gap-2">
-                          <FileText className="w-4 h-4 text-blue-700 shrink-0" />
-                          <span>Care / Nursing Certificate</span>
                         </span>
                         <span className="underline">Open</span>
                       </a>
