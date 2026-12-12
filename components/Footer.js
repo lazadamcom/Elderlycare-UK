@@ -1,5 +1,14 @@
 import Link from 'next/link';
 import { MapPin, Phone, Mail, ShieldCheck, Award } from 'lucide-react';
+'use client';
+import { usePathname } from 'next/navigation';
+
+// Inside your Footer component before return:
+const pathname = usePathname();
+if (pathname?.startsWith('/portal') || pathname?.startsWith('/admin')) {
+  return null;
+}
+
 
 export default function Footer() {
   return (
