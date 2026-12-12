@@ -1,7 +1,9 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
-import { MessageCircle, X, Send, UserCheck } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { MessageCircle, ChevronDown, Send, UserCheck } from 'lucide-react';
+import { ref, onValue, push, set, update } from 'firebase/database';
+import { auth, db } from '@/lib/firebase';
 
 const SUPPORT_AGENTS = [
   { id: 'elizabeth', name: 'Elizabeth', photo: '/Elderlycarevid/Elizabeth.jpg' },
@@ -11,25 +13,41 @@ const SUPPORT_AGENTS = [
   { id: 'mary', name: 'Mary', photo: '/Elderlycarevid/Mary.jpg' },
 ];
 
+function getOrCreateThreadId() {
+  const currentUser = auth?.currentUser;
+  const emailPart = currentUser?.email
+    ? `user_${currentUser.email.trim().toLowerCase().replace(/[^a-z0-9]/g, '_')}`
+    : null;
+  try {
+    const existing = sessionStorage.getItem('ecuk_support_thread_id');
+    if (emailPart) {
+      sessionStorage.setItem('ecuk_support_thread_id', emailPart);
+      return emailPart;
+    }
+    if (existing) return existing;
+    const created = `visitor_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    sessionStorage.setItem('ecuk_support_thread_id', created);
+    return created;
+  } catch {
+    return emailPart || `visitor_${Date.now()}`;
+  }
+}
+
 export default function LiveSupportWidget() {
   const [open, setOpen] = useState(false);
+  const [threadId, setThreadId] = useState('');
   const [assignedAgent, setAssignedAgent] = useState(null);
   const [assigning, setAssigning] = useState(false);
   const [inputText, setInputText] = useState('');
   const [messages, setMessages] = useState([]);
-  const bottomRef = useRef(null);
 
   useEffect(() => {
-    if (!open || assignedAgent) return;
+    const id = getOrCreateThreadId();
+    setThreadId(id);
+  }, []);
 
-    setAssigning(true);
-    setMessages([
-      {
-        id: 'assigning-notice',
-        sender: 'system',
-        text: 'A live support agent will be assigned to you shortly.',
-      },
-    ]);
+  useEffect(() => {
+    if (!open || !threadId) return;
 
     let savedAgent = null;
     try {
@@ -47,86 +65,94 @@ export default function LiveSupportWidget() {
     try {
       sessionStorage.setItem('ecuk_assigned_support_agent', chosen.id);
     } catch {
-      // ignore storage errors
+      // ignore
     }
 
-    const timer = setTimeout(() => {
+    setAssigning(!assignedAgent);
+    const timer = setTimeout(async () => {
       setAssignedAgent(chosen);
       setAssigning(false);
-      setMessages([
-        {
-          id: 'assigning-notice',
-          sender: 'system',
-          text: 'A live support agent will be assigned to you shortly.',
-        },
-        {
-          id: `welcome-${chosen.id}`,
-          sender: 'agent',
-          agent: chosen,
-          text: `Hello, I'm ${chosen.name} from Elderlycare UK Live Support. How can I help with your application or portal today?`,
-        },
-      ]);
-    }, 900);
+      const userEmail = auth?.currentUser?.email || '';
+      await set(ref(db, `supportThreads/${threadId}`), {
+        threadId,
+        visitorLabel: userEmail || `Visitor (${threadId.slice(-6)})`,
+        visitorEmail: userEmail,
+        agentId: chosen.id,
+        agentName: chosen.name,
+        agentPhoto: chosen.photo,
+        updatedAt: Date.now(),
+      });
+    }, 600);
 
-    return () => clearTimeout(timer);
-  }, [open, assignedAgent]);
+    const chatRef = ref(db, `chats/${threadId}/messages`);
+    const unsub = onValue(chatRef, (snap) => {
+      const val = snap.val() || {};
+      const list = Object.entries(val).map(([id, msg]) => ({ id, ...msg }));
+      setMessages(list);
+    });
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, open]);
+    return () => {
+      clearTimeout(timer);
+      unsub();
+    };
+  }, [open, threadId]);
 
-  const handleSend = (e) => {
+  const handleSend = async (e) => {
     e.preventDefault();
     const text = inputText.trim();
-    if (!text) return;
+    if (!text || !threadId) return;
 
     const activeAgent = assignedAgent || SUPPORT_AGENTS[0];
-    setMessages((prev) => [
-      ...prev,
-      { id: `u-${Date.now()}`, sender: 'user', text },
-      {
-        id: `a-${Date.now() + 1}`,
-        sender: 'agent',
-        agent: activeAgent,
-        text: `Thank you for your message. ${activeAgent.name} has logged your query for our recruitment team.`,
-      },
-    ]);
+    const senderEmail = auth?.currentUser?.email || '';
     setInputText('');
+
+    await push(ref(db, `chats/${threadId}/messages`), {
+      sender: 'visitor',
+      senderEmail,
+      agentName: activeAgent.name,
+      agentPhoto: activeAgent.photo,
+      text,
+      createdAt: Date.now(),
+    });
+
+    await update(ref(db, `supportThreads/${threadId}`), {
+      lastMessage: text,
+      updatedAt: Date.now(),
+    });
   };
 
   return (
-    <div className="fixed bottom-5 right-5 z-50">
+    <div className="fixed bottom-4 right-4 z-50">
       {!open ? (
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="inline-flex items-center gap-2.5 px-4 py-3 rounded-full bg-blue-900 hover:bg-blue-800 text-white text-sm font-bold shadow-lg transition whitespace-nowrap"
+          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-blue-900 hover:bg-blue-800 text-white text-sm font-bold shadow-lg transition whitespace-nowrap"
         >
           <MessageCircle className="w-4 h-4 shrink-0" />
           <span>24/7 Live Support</span>
         </button>
       ) : (
-        <div className="w-[calc(100vw-2.5rem)] max-w-sm bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[78vh]">
-          {/* Header with Assigned Agent */}
-          <div className="bg-blue-950 text-white px-4 py-3.5 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
+        <div className="w-[calc(100vw-2rem)] max-w-sm bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col">
+          <div className="bg-blue-950 text-white px-4 py-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
               {assignedAgent ? (
                 <img
                   src={assignedAgent.photo}
                   alt={assignedAgent.name}
-                  className="w-10 h-10 rounded-full object-cover border border-blue-300 shrink-0"
+                  className="w-9 h-9 rounded-full object-cover border border-blue-300 shrink-0"
                 />
               ) : (
-                <div className="w-10 h-10 rounded-full bg-blue-800 flex items-center justify-center shrink-0">
-                  <UserCheck className="w-5 h-5 text-blue-200" />
+                <div className="w-9 h-9 rounded-full bg-blue-800 flex items-center justify-center shrink-0">
+                  <UserCheck className="w-4 h-4 text-blue-200" />
                 </div>
               )}
               <div className="min-w-0">
                 <p className="text-sm font-extrabold truncate">
-                  {assignedAgent ? assignedAgent.name : 'Assigning Live Agent...'}
+                  {assignedAgent ? assignedAgent.name : 'Live Support'}
                 </p>
                 <p className="text-xs text-blue-200 truncate">
-                  {assignedAgent ? 'Elderlycare UK Support Agent' : 'Connecting shortly'}
+                  {assignedAgent ? 'Assigned Support Agent' : 'Assigning shortly'}
                 </p>
               </div>
             </div>
@@ -134,72 +160,84 @@ export default function LiveSupportWidget() {
             <button
               type="button"
               onClick={() => setOpen(false)}
-              aria-label="Close live support chat"
-              className="p-1.5 rounded-lg hover:bg-white/10 text-white shrink-0"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold shrink-0 whitespace-nowrap"
             >
-              <X className="w-4 h-4" />
+              <span>Collapse</span>
+              <ChevronDown className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          {/* Messages Area */}
-          <div className="flex-1 p-4 space-y-3 overflow-y-auto bg-slate-50 min-h-[240px]">
+          <div className="p-3.5 space-y-2.5 bg-slate-50">
+            <div className="text-center text-xs font-semibold text-slate-600 bg-white border border-slate-200 rounded-xl px-3 py-2">
+              A live support agent will be assigned to you shortly.
+            </div>
+
+            {assignedAgent && (
+              <div className="flex items-start gap-2">
+                <img
+                  src={assignedAgent.photo}
+                  alt={assignedAgent.name}
+                  className="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0 mt-0.5"
+                />
+                <div className="bg-white border border-slate-200 rounded-2xl rounded-tl-sm px-3 py-2 text-xs text-slate-800">
+                  <span className="font-bold text-blue-900 block mb-0.5">
+                    {assignedAgent.name}
+                  </span>
+                  Hello, I&apos;m {assignedAgent.name} from Elderlycare UK Live Support. How can I
+                  help you?
+                </div>
+              </div>
+            )}
+
+            {assigning && (
+              <p className="text-xs text-slate-500 text-center">Assigning agent...</p>
+            )}
+
             {messages.map((msg) => {
-              if (msg.sender === 'system') {
+              const isAdminOrAgent = msg.sender === 'admin' || msg.sender === 'agent';
+              if (isAdminOrAgent) {
+                const agent = assignedAgent || SUPPORT_AGENTS[0];
                 return (
-                  <div
-                    key={msg.id}
-                    className="text-center text-xs font-semibold text-slate-600 bg-white border border-slate-200 rounded-xl px-3 py-2"
-                  >
-                    {msg.text}
-                  </div>
-                );
-              }
-              if (msg.sender === 'agent') {
-                const agentInfo = msg.agent || assignedAgent || SUPPORT_AGENTS[0];
-                return (
-                  <div key={msg.id} className="flex items-start gap-2.5">
+                  <div key={msg.id} className="flex items-start gap-2">
                     <img
-                      src={agentInfo.photo}
-                      alt={agentInfo.name}
-                      className="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0 mt-0.5"
+                      src={msg.agentPhoto || agent.photo}
+                      alt={msg.agentName || agent.name}
+                      className="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0 mt-0.5"
                     />
-                    <div className="bg-white border border-slate-200 rounded-2xl rounded-tl-sm px-3.5 py-2.5 max-w-[82%] shadow-2xs">
-                      <p className="text-[11px] font-bold text-blue-900 mb-0.5">{agentInfo.name}</p>
-                      <p className="text-xs sm:text-sm text-slate-800 leading-relaxed">{msg.text}</p>
+                    <div className="bg-white border border-slate-200 rounded-2xl rounded-tl-sm px-3 py-2 text-xs text-slate-800 max-w-[82%]">
+                      <span className="font-bold text-blue-900 block mb-0.5">
+                        {msg.agentName || agent.name}
+                      </span>
+                      {msg.text}
                     </div>
                   </div>
                 );
               }
               return (
                 <div key={msg.id} className="flex justify-end">
-                  <div className="bg-blue-700 text-white rounded-2xl rounded-tr-sm px-3.5 py-2.5 max-w-[82%]">
-                    <p className="text-xs sm:text-sm leading-relaxed">{msg.text}</p>
+                  <div className="bg-blue-700 text-white rounded-2xl rounded-tr-sm px-3 py-2 text-xs max-w-[82%]">
+                    {msg.text}
                   </div>
                 </div>
               );
             })}
-            {assigning && (
-              <p className="text-xs text-slate-500 text-center">Matching you with an agent...</p>
-            )}
-            <div ref={bottomRef} />
           </div>
 
-          {/* Input Box */}
           <form
             onSubmit={handleSend}
-            className="p-3 bg-white border-t border-slate-200 flex items-center gap-2"
+            className="p-2.5 bg-white border-t border-slate-200 flex items-center gap-2"
           >
             <input
               type="text"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
-              placeholder="Type your message..."
-              className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              placeholder="Write a message..."
+              className="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
             <button
               type="submit"
               aria-label="Send message"
-              className="p-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white transition shrink-0"
+              className="p-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white transition shrink-0"
             >
               <Send className="w-4 h-4" />
             </button>
