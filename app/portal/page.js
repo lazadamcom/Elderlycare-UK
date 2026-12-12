@@ -1,11 +1,12 @@
 'use client';
 
-import { useState, useEffect, Suspense } from 'react';
+import { useState, useEffect, useRef, Suspense } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
+  sendPasswordResetEmail,
   onAuthStateChanged,
   signOut,
 } from 'firebase/auth';
@@ -26,20 +27,24 @@ import {
   ChevronUp,
   User,
   FolderOpen,
+  Camera,
+  ScanLine,
 } from 'lucide-react';
 
 const MSG_NO_APPLICATION =
   'No application found for this email yet. Please submit a job application first before creating or accessing your portal account.';
 const MSG_NO_PASSWORD_YET =
   "We found your application, but you haven't set up a portal password yet. Please switch to 'Create Account' using the same email.";
-const MSG_WRONG_PASSWORD =
-  'Incorrect password for this application email. Please check your password and try again.';
+const MSG_WRONG_PASSWORD = 'Incorrect password. Please try again.';
 const MSG_ACCOUNT_EXISTS =
   "A portal account already exists for this email. Please switch to 'Sign In' to view your dashboard.";
 const MSG_TEMPORARY_ISSUE =
   "We couldn't verify your application right now. Please try again in a moment or message 24/7 Live Support.";
 
 const FORTY_EIGHT_HOURS_MS = 48 * 60 * 60 * 1000;
+const MAX_FAILED_ATTEMPTS = 3;
+const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
+const TOTAL_VERIFICATION_MS = 20000;
 
 function formatCountdown(remainingMs) {
   if (remainingMs <= 0) {
@@ -56,6 +61,30 @@ function formatCountdown(remainingMs) {
   };
 }
 
+function getAttemptState(emailStr) {
+  const key = `ecuk_login_guard_${(emailStr || '').trim().toLowerCase()}`;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return { failedCount: 0, lockedUntil: 0 };
+    const parsed = JSON.parse(raw);
+    return {
+      failedCount: Number(parsed?.failedCount || 0),
+      lockedUntil: Number(parsed?.lockedUntil || 0),
+    };
+  } catch {
+    return { failedCount: 0, lockedUntil: 0 };
+  }
+}
+
+function saveAttemptState(emailStr, state) {
+  const key = `ecuk_login_guard_${(emailStr || '').trim().toLowerCase()}`;
+  try {
+    localStorage.setItem(key, JSON.stringify(state));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function PortalContent() {
   const searchParams = useSearchParams();
   const [user, setUser] = useState(null);
@@ -68,7 +97,18 @@ function PortalContent() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [attemptNotice, setAttemptNotice] = useState('');
+  const [resetMessage, setResetMessage] = useState('');
+  const [resetSending, setResetSending] = useState(false);
   const [setupBanner, setSetupBanner] = useState(false);
+
+  // Post-registration 20-second verification presentation state
+  const [verificationPendingAfterRegister, setVerificationPendingAfterRegister] = useState(false);
+  const [verificationPhase, setVerificationPhase] = useState('capture'); // 'capture' | 'scanning' | 'complete'
+  const [capturedPhotoUrl, setCapturedPhotoUrl] = useState('');
+  const [verificationProgress, setVerificationProgress] = useState(0);
+  const [verificationNotice, setVerificationNotice] = useState('');
+  const scanCameraInputRef = useRef(null);
 
   // Applicant Dashboard State
   const [application, setApplication] = useState(null);
@@ -109,7 +149,6 @@ function PortalContent() {
     return () => unsub();
   }, []);
 
-  // Tick every second for the persistent 48-hour CoS payment window
   useEffect(() => {
     const timer = setInterval(() => {
       setNowMs(Date.now());
@@ -141,10 +180,17 @@ function PortalContent() {
               const issuedAt = Date.now();
               await update(appRef, { cosWindowIssuedAt: issuedAt });
             }
+            if (val.profilePhotoUrl && !capturedPhotoUrl) {
+              setCapturedPhotoUrl(val.profilePhotoUrl);
+            }
           }
           unsubRecord = onValue(appRef, (snap) => {
             if (snap.exists()) {
-              setApplication({ applicationId: appId, ...snap.val() });
+              const data = snap.val();
+              setApplication({ applicationId: appId, ...data });
+              if (data.profilePhotoUrl && !capturedPhotoUrl) {
+                setCapturedPhotoUrl(data.profilePhotoUrl);
+              }
             }
             setAppLoading(false);
           });
@@ -174,11 +220,73 @@ function PortalContent() {
     return () => {
       if (unsubRecord) unsubRecord();
     };
-  }, [user]);
+  }, [user, capturedPhotoUrl]);
+
+  // Run ~20-second visual scan presentation once live capture is taken after registration
+  useEffect(() => {
+    if (!verificationPendingAfterRegister || verificationPhase !== 'scanning') {
+      return;
+    }
+
+    const startTime = Date.now();
+    setVerificationProgress(5);
+
+    const interval = setInterval(() => {
+      const elapsed = Date.now() - startTime;
+      const pct = Math.min(100, Math.round((elapsed / TOTAL_VERIFICATION_MS) * 100));
+      setVerificationProgress(pct);
+
+      if (elapsed >= TOTAL_VERIFICATION_MS) {
+        clearInterval(interval);
+        setVerificationPhase('complete');
+        setVerificationPendingAfterRegister(false);
+      }
+    }, 200);
+
+    return () => clearInterval(interval);
+  }, [verificationPendingAfterRegister, verificationPhase]);
+
+  const handleCapturePhotoForVerification = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setVerificationNotice('');
+    const localPreviewUrl = URL.createObjectURL(file);
+    setCapturedPhotoUrl(localPreviewUrl);
+    setVerificationPhase('scanning');
+
+    try {
+      const cloudName = process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME || 'dgj68k69x';
+      const uploadPreset = process.env.NEXT_PUBLIC_CLOUDINARY_UPLOAD_PRESET || 'elderlycare_docs';
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('upload_preset', uploadPreset);
+
+      const res = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
+        method: 'POST',
+        body: fd,
+      });
+      const data = await res.json();
+      if (res.ok && data.secure_url && application?.applicationId) {
+        await update(ref(db, `applications/${application.applicationId}`), {
+          profilePhotoUrl: data.secure_url,
+          profilePhotoUpdatedAt: Date.now(),
+        });
+      }
+    } catch {
+      setVerificationNotice(
+        'Visual scan preview continuing locally; upload will retry if needed.'
+      );
+    } finally {
+      if (scanCameraInputRef.current) scanCameraInputRef.current.value = '';
+    }
+  };
 
   const handleRegister = async (e) => {
     e.preventDefault();
     setAuthError('');
+    setAttemptNotice('');
+    setResetMessage('');
     const normalizedEmail = email.trim().toLowerCase();
 
     if (!normalizedEmail) {
@@ -212,6 +320,12 @@ function PortalContent() {
         portalCreatedAt: Date.now(),
       });
 
+      saveAttemptState(normalizedEmail, { failedCount: 0, lockedUntil: 0 });
+      setVerificationPendingAfterRegister(true);
+      setVerificationPhase('capture');
+      setVerificationProgress(0);
+      setVerificationNotice('');
+
       try {
         await fetch('/api/notify', {
           method: 'POST',
@@ -240,16 +354,48 @@ function PortalContent() {
     }
   };
 
+  const recordFailedLoginAttempt = (normalizedEmail) => {
+    const current = getAttemptState(normalizedEmail);
+    const nextFailed = current.failedCount + 1;
+    if (nextFailed >= MAX_FAILED_ATTEMPTS) {
+      const lockedUntil = Date.now() + LOCKOUT_DURATION_MS;
+      saveAttemptState(normalizedEmail, { failedCount: nextFailed, lockedUntil });
+      setAttemptNotice(
+        'Too many unsuccessful attempts. Your login is temporarily locked for 15 minutes. Use Forgot Password? below or try again later.'
+      );
+      return;
+    }
+    saveAttemptState(normalizedEmail, { failedCount: nextFailed, lockedUntil: 0 });
+    const remaining = MAX_FAILED_ATTEMPTS - nextFailed;
+    setAttemptNotice(
+      `${remaining} more attempts remaining before your account is temporarily locked.`
+    );
+  };
+
   const handleLogin = async (e) => {
     e.preventDefault();
     setAuthError('');
+    setAttemptNotice('');
+    setResetMessage('');
     const normalizedEmail = email.trim().toLowerCase();
+
     if (!normalizedEmail) {
       setAuthError(MSG_NO_APPLICATION);
       return;
     }
+
+    const guard = getAttemptState(normalizedEmail);
+    if (guard.lockedUntil > Date.now()) {
+      const minsLeft = Math.ceil((guard.lockedUntil - Date.now()) / 60000);
+      setAuthError(
+        `Login is temporarily locked for ${minsLeft} minute(s) due to repeated incorrect attempts. You can reset your password using Forgot Password?.`
+      );
+      return;
+    }
+
     if (!password) {
       setAuthError(MSG_WRONG_PASSWORD);
+      recordFailedLoginAttempt(normalizedEmail);
       return;
     }
 
@@ -264,6 +410,8 @@ function PortalContent() {
       }
 
       await signInWithEmailAndPassword(auth, normalizedEmail, password);
+      saveAttemptState(normalizedEmail, { failedCount: 0, lockedUntil: 0 });
+      setAttemptNotice('');
     } catch (err) {
       const code = err?.code || err?.message || '';
       const emailKey = normalizedEmail.replace(/\./g, ',');
@@ -277,19 +425,46 @@ function PortalContent() {
 
       if (code.includes('auth/user-not-found')) {
         setAuthError(MSG_NO_PASSWORD_YET);
-      } else if (code.includes('auth/wrong-password')) {
-        setAuthError(MSG_WRONG_PASSWORD);
-      } else if (code.includes('auth/invalid-credential')) {
-        if (idxData && !idxData.portalAccountCreated) {
+      } else if (
+        code.includes('auth/wrong-password') ||
+        code.includes('auth/invalid-credential')
+      ) {
+        if (code.includes('auth/invalid-credential') && idxData && !idxData.portalAccountCreated) {
           setAuthError(MSG_NO_PASSWORD_YET);
         } else {
           setAuthError(MSG_WRONG_PASSWORD);
+          recordFailedLoginAttempt(normalizedEmail);
         }
       } else {
         setAuthError(`${MSG_TEMPORARY_ISSUE} (${code || 'unknown'})`);
       }
     } finally {
       setAuthSubmitting(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    setResetMessage('');
+    setAuthError('');
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail) {
+      setAuthError('Please enter your application email address first, then click Forgot Password?.');
+      return;
+    }
+    setResetSending(true);
+    try {
+      await sendPasswordResetEmail(auth, normalizedEmail);
+      saveAttemptState(normalizedEmail, { failedCount: 0, lockedUntil: 0 });
+      setAttemptNotice('');
+      setResetMessage(
+        `Password reset instructions have been sent to ${normalizedEmail}. Check your inbox or spam folder.`
+      );
+    } catch {
+      setAuthError(
+        'Could not send a password reset email right now. Please check the email address or try again shortly.'
+      );
+    } finally {
+      setResetSending(false);
     }
   };
 
@@ -303,8 +478,27 @@ function PortalContent() {
 
   // AUTH VIEW
   if (!user) {
+    const activeGuard = getAttemptState(email);
+    const isLocked = activeGuard.lockedUntil > nowMs;
+
     return (
       <div className="py-10 sm:py-14">
+        <style jsx>{`
+          @keyframes scanHorizontal {
+            0% {
+              transform: translateX(-100%);
+            }
+            50% {
+              transform: translateX(100%);
+            }
+            100% {
+              transform: translateX(-100%);
+            }
+          }
+          .scan-sweep {
+            animation: scanHorizontal 2.4s ease-in-out infinite;
+          }
+        `}</style>
         <div className="max-w-xl mx-auto px-4 sm:px-6">
           {setupBanner && (
             <div className="mb-6 p-5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-950 space-y-1.5 shadow-sm">
@@ -341,6 +535,8 @@ function PortalContent() {
                 onClick={() => {
                   setMode('login');
                   setAuthError('');
+                  setAttemptNotice('');
+                  setResetMessage('');
                 }}
                 className={`py-2.5 px-3 rounded-lg text-sm sm:text-base font-bold transition whitespace-nowrap ${
                   mode === 'login' ? 'bg-white text-blue-900 shadow-sm' : 'text-slate-600'
@@ -353,6 +549,8 @@ function PortalContent() {
                 onClick={() => {
                   setMode('register');
                   setAuthError('');
+                  setAttemptNotice('');
+                  setResetMessage('');
                 }}
                 className={`py-2.5 px-3 rounded-lg text-sm sm:text-base font-bold transition whitespace-nowrap ${
                   mode === 'register' ? 'bg-white text-blue-900 shadow-sm' : 'text-slate-600'
@@ -374,6 +572,18 @@ function PortalContent() {
                     <ArrowRight className="w-4 h-4 shrink-0" />
                   </Link>
                 )}
+              </div>
+            )}
+
+            {attemptNotice && (
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs sm:text-sm text-amber-950 font-semibold">
+                {attemptNotice}
+              </div>
+            )}
+
+            {resetMessage && (
+              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-emerald-900 font-semibold">
+                {resetMessage}
               </div>
             )}
 
@@ -399,9 +609,21 @@ function PortalContent() {
               </div>
 
               <div>
-                <label className="block text-sm sm:text-base font-bold text-slate-900 mb-1.5">
-                  Password
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-sm sm:text-base font-bold text-slate-900">
+                    Password
+                  </label>
+                  {mode === 'login' && (
+                    <button
+                      type="button"
+                      disabled={resetSending}
+                      onClick={handleForgotPassword}
+                      className="text-xs sm:text-sm font-bold text-blue-700 hover:text-blue-900 underline whitespace-nowrap"
+                    >
+                      {resetSending ? 'Sending...' : 'Forgot Password?'}
+                    </button>
+                  )}
+                </div>
                 <div className="relative">
                   <input
                     type={showPassword ? 'text' : 'password'}
@@ -456,14 +678,16 @@ function PortalContent() {
 
               <button
                 type="submit"
-                disabled={authSubmitting}
+                disabled={authSubmitting || (mode === 'login' && isLocked)}
                 className="w-full py-3.5 px-5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm sm:text-base font-bold shadow-sm disabled:opacity-60 transition flex items-center justify-center gap-2 whitespace-nowrap"
               >
                 {authSubmitting && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
                 <span>
                   {mode === 'register'
                     ? 'Submit Application & Open Portal Setup'
-                    : 'Sign In to Dashboard'}
+                    : isLocked
+                      ? 'Temporarily Locked'
+                      : 'Sign In to Dashboard'}
                 </span>
               </button>
             </form>
@@ -484,6 +708,165 @@ function PortalContent() {
     );
   }
 
+  // POST-REGISTRATION 20-SECOND IDENTITY VERIFICATION PRESENTATION
+  if (verificationPendingAfterRegister && verificationPhase !== 'complete') {
+    return (
+      <div className="py-8 sm:py-12">
+        <style jsx>{`
+          @keyframes scanSweep {
+            0% {
+              left: 0%;
+            }
+            50% {
+              left: calc(100% - 20%);
+            }
+            100% {
+              left: 0%;
+            }
+          }
+          .scanner-bar {
+            animation: scanSweep 2.2s ease-in-out infinite;
+          }
+        `}</style>
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 space-y-6">
+          <div className="bg-blue-950 text-white rounded-2xl p-5 sm:p-7 flex items-center justify-between gap-4 shadow-sm">
+            <div className="flex items-center gap-4 min-w-0">
+              <div className="relative w-16 h-16 sm:w-20 sm:h-20 rounded-xl bg-blue-900 border border-blue-400/50 overflow-hidden flex items-center justify-center shrink-0">
+                {capturedPhotoUrl ? (
+                  <img
+                    src={capturedPhotoUrl}
+                    alt="Captured applicant face"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <Camera className="w-7 h-7 text-blue-200" />
+                )}
+                {capturedPhotoUrl && (
+                  <div className="scanner-bar absolute top-0 bottom-0 w-1/5 bg-cyan-300/60 border-x border-cyan-200 pointer-events-none" />
+                )}
+              </div>
+              <div className="min-w-0">
+                <span className="text-xs font-bold uppercase tracking-wider text-blue-300 block">
+                  Identity Verification Check
+                </span>
+                <h1 className="text-xl sm:text-2xl font-extrabold truncate">
+                  Verified Applicant Dashboard
+                </h1>
+                <p className="text-xs sm:text-sm text-blue-200 truncate">{user.email}</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-7 shadow-sm space-y-5">
+            <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs sm:text-sm text-amber-950 font-semibold leading-relaxed">
+              Identity verification in progress. Please keep this page open and do not refresh or
+              close the window until verification is complete.
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs font-bold text-slate-600">
+                <span>
+                  {verificationPhase === 'capture'
+                    ? 'Stage 1: Live Photograph Capture'
+                    : 'Stage 2: Passport Document Visual Scan'}
+                </span>
+                <span>{verificationProgress}%</span>
+              </div>
+              <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-blue-700 transition-all duration-200"
+                  style={{ width: `${verificationProgress}%` }}
+                />
+              </div>
+            </div>
+
+            <input
+              ref={scanCameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="user"
+              onChange={handleCapturePhotoForVerification}
+              className="hidden"
+            />
+
+            {verificationPhase === 'capture' ? (
+              <div className="p-5 rounded-xl border border-slate-200 bg-slate-50 space-y-4 text-center">
+                <p className="text-sm sm:text-base font-bold text-slate-900">
+                  Stage 1 – Capture a Live Photograph
+                </p>
+                <p className="text-xs sm:text-sm text-slate-600 max-w-lg mx-auto">
+                  Take a live photograph with your camera to begin the ~20-second visual face and
+                  passport scan preview.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => scanCameraInputRef.current?.click()}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold transition whitespace-nowrap"
+                >
+                  <Camera className="w-4 h-4 shrink-0" />
+                  <span>Capture Live Photograph</span>
+                </button>
+              </div>
+            ) : (
+              <div className="grid md:grid-cols-2 gap-5 items-center">
+                <div className="space-y-2">
+                  <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Live Photograph Scan
+                  </p>
+                  <div className="relative h-52 rounded-xl border border-slate-200 bg-slate-100 overflow-hidden flex items-center justify-center">
+                    {capturedPhotoUrl ? (
+                      <img
+                        src={capturedPhotoUrl}
+                        alt="Live face verification scan"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <Camera className="w-10 h-10 text-slate-400" />
+                    )}
+                    <div className="scanner-bar absolute top-0 bottom-0 w-1/5 bg-cyan-400/50 border-x-2 border-cyan-200 pointer-events-none" />
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <p className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                    <ScanLine className="w-4 h-4 text-blue-700" />
+                    <span>Submitted Passport Visual Scan</span>
+                  </p>
+                  <div className="relative h-52 rounded-xl border border-slate-200 bg-slate-100 overflow-hidden flex items-center justify-center">
+                    {application?.passportUrl ? (
+                      <img
+                        src={application.passportUrl}
+                        alt="Submitted passport document"
+                        className="w-full h-full object-contain bg-slate-900"
+                      />
+                    ) : (
+                      <div className="text-center p-4 space-y-1">
+                        <FileText className="w-8 h-8 text-slate-400 mx-auto" />
+                        <p className="text-xs font-semibold text-slate-600">
+                          Passport document on file
+                        </p>
+                      </div>
+                    )}
+                    <div className="scanner-bar absolute top-0 bottom-0 w-1/5 bg-blue-400/45 border-x-2 border-blue-200 pointer-events-none" />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {verificationNotice && (
+              <p className="text-xs text-slate-600 font-medium">{verificationNotice}</p>
+            )}
+
+            <p className="text-xs text-slate-500">
+              Visual presentation only: scanning animations display live capture and submitted
+              passport imagery and do not represent standalone biometric or UKVI verification.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const shortRefId = application?.applicationId
     ? application.applicationId.slice(-8).toUpperCase()
     : '4VWO0KZJ';
@@ -496,14 +879,25 @@ function PortalContent() {
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
         {/* Top Portal Banner */}
         <div className="bg-blue-950 text-white rounded-2xl p-5 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
-          <div className="min-w-0">
-            <span className="text-xs font-bold uppercase tracking-wider text-blue-300 block">
-              Verified Applicant Dashboard
-            </span>
-            <h1 className="text-xl sm:text-2xl font-extrabold mt-0.5 truncate">
-              {application?.fullName || user.email}
-            </h1>
-            <p className="text-xs sm:text-sm text-blue-200 truncate">{user.email}</p>
+          <div className="flex items-center gap-4 min-w-0">
+            {capturedPhotoUrl && (
+              <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl bg-blue-900 border border-blue-400/50 overflow-hidden shrink-0">
+                <img
+                  src={capturedPhotoUrl}
+                  alt="Applicant profile"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            )}
+            <div className="min-w-0">
+              <span className="text-xs font-bold uppercase tracking-wider text-blue-300 block">
+                Verified Applicant Dashboard
+              </span>
+              <h1 className="text-xl sm:text-2xl font-extrabold mt-0.5 truncate">
+                {application?.fullName || user.email}
+              </h1>
+              <p className="text-xs sm:text-sm text-blue-200 truncate">{user.email}</p>
+            </div>
           </div>
 
           <button
