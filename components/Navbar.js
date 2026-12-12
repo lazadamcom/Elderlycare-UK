@@ -13,7 +13,7 @@ export default function Navbar() {
   const router = useRouter();
   const pathname = usePathname();
 
-  if (pathname?.startsWith('/admin')) {
+  if (pathname?.startsWith('/admin') || pathname?.startsWith('/portal')) {
     return null;
   }
 
@@ -82,7 +82,7 @@ export default function Navbar() {
               <Link
                 key={item.href}
                 href={item.href}
-                className={`px-4 py-2.5 rounded-xl text-base font-semibold transition ${
+                className={`px-4 py-2.5 rounded-xl text-base font-semibold transition whitespace-nowrap ${
                   active
                     ? 'bg-blue-700 text-white shadow-sm'
                     : 'text-slate-700 hover:bg-blue-50 hover:text-blue-800'
@@ -94,7 +94,7 @@ export default function Navbar() {
           })}
         </nav>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -102,9 +102,9 @@ export default function Navbar() {
               setMenuOpen(false);
             }}
             aria-label="Search website and vacancies"
-            className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 text-slate-800 text-base font-semibold transition"
+            className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 text-slate-800 text-base font-semibold transition whitespace-nowrap"
           >
-            <Search className="w-5 h-5 text-blue-700" />
+            <Search className="w-5 h-5 text-blue-700 shrink-0" />
             <span className="hidden sm:inline">Search</span>
           </button>
 
@@ -116,9 +116,9 @@ export default function Navbar() {
             }}
             aria-label="Toggle navigation menu"
             aria-expanded={menuOpen}
-            className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-blue-900 hover:bg-blue-800 text-white text-base font-semibold transition"
+            className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-blue-900 hover:bg-blue-800 text-white text-base font-semibold transition whitespace-nowrap"
           >
-            {menuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+            {menuOpen ? <X className="w-6 h-6 shrink-0" /> : <Menu className="w-6 h-6 shrink-0" />}
             <span className="hidden sm:inline">Menu</span>
           </button>
         </div>
@@ -141,7 +141,7 @@ export default function Navbar() {
               </div>
               <button
                 type="submit"
-                className="px-6 py-3.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-base font-bold transition"
+                className="px-6 py-3.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-base font-bold transition whitespace-nowrap"
               >
                 Search All
               </button>
@@ -209,8 +209,8 @@ export default function Navbar() {
 
       {menuOpen && (
         <div className="border-t border-slate-200 bg-white shadow-2xl">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 grid md:grid-cols-2 gap-6">
-            <div className="space-y-2">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6">
+            <div className="space-y-2 max-w-md">
               <p className="text-xs font-bold uppercase tracking-wider text-blue-700 px-3">
                 Main Navigation
               </p>
@@ -234,6 +234,7 @@ export default function Navbar() {
                 );
               })}
             </div>
+          </div>
         </div>
       )}
     </header>
