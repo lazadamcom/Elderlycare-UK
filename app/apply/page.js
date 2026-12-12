@@ -30,190 +30,51 @@ const COUNTRIES_AND_CODES = [
   { name: 'Afghan', country: 'Afghanistan', code: '+93' },
   { name: 'Albanian', country: 'Albania', code: '+355' },
   { name: 'Algerian', country: 'Algeria', code: '+213' },
-  { name: 'Andorran', country: 'Andorra', code: '+376' },
-  { name: 'Angolan', country: 'Angola', code: '+244' },
-  { name: 'Antiguan or Barbudan', country: 'Antigua and Barbuda', code: '+1-268' },
   { name: 'Argentine', country: 'Argentina', code: '+54' },
-  { name: 'Armenian', country: 'Armenia', code: '+374' },
   { name: 'Australian', country: 'Australia', code: '+61' },
   { name: 'Austrian', country: 'Austria', code: '+43' },
-  { name: 'Azerbaijani', country: 'Azerbaijan', code: '+994' },
-  { name: 'Bahamian', country: 'Bahamas', code: '+1-242' },
-  { name: 'Bahraini', country: 'Bahrain', code: '+973' },
   { name: 'Bangladeshi', country: 'Bangladesh', code: '+880' },
-  { name: 'Barbadian', country: 'Barbados', code: '+1-246' },
-  { name: 'Belarusian', country: 'Belarus', code: '+375' },
   { name: 'Belgian', country: 'Belgium', code: '+32' },
-  { name: 'Belizean', country: 'Belize', code: '+501' },
-  { name: 'Beninese', country: 'Benin', code: '+229' },
-  { name: 'Bhutanese', country: 'Bhutan', code: '+975' },
-  { name: 'Bolivian', country: 'Bolivia', code: '+591' },
-  { name: 'Bosnian or Herzegovinian', country: 'Bosnia and Herzegovina', code: '+387' },
   { name: 'Botswanan', country: 'Botswana', code: '+267' },
   { name: 'Brazilian', country: 'Brazil', code: '+55' },
-  { name: 'Bruneian', country: 'Brunei', code: '+673' },
-  { name: 'Bulgarian', country: 'Bulgaria', code: '+359' },
-  { name: 'Burkinabe', country: 'Burkina Faso', code: '+226' },
-  { name: 'Burundian', country: 'Burundi', code: '+257' },
-  { name: 'Cabo Verdean', country: 'Cabo Verde', code: '+238' },
-  { name: 'Cambodian', country: 'Cambodia', code: '+855' },
   { name: 'Cameroonian', country: 'Cameroon', code: '+237' },
   { name: 'Canadian', country: 'Canada', code: '+1' },
-  { name: 'Central African', country: 'Central African Republic', code: '+236' },
-  { name: 'Chadian', country: 'Chad', code: '+235' },
-  { name: 'Chilean', country: 'Chile', code: '+56' },
   { name: 'Chinese', country: 'China', code: '+86' },
   { name: 'Colombian', country: 'Colombia', code: '+57' },
-  { name: 'Comoran', country: 'Comoros', code: '+269' },
-  { name: 'Congolese (Congo-Brazzaville)', country: 'Congo (Republic of the)', code: '+242' },
-  { name: 'Congolese (Congo-Kinshasa)', country: 'Congo (Democratic Republic of the)', code: '+243' },
-  { name: 'Costa Rican', country: 'Costa Rica', code: '+506' },
-  { name: 'Croatian', country: 'Croatia', code: '+385' },
-  { name: 'Cuban', country: 'Cuba', code: '+53' },
-  { name: 'Cypriot', country: 'Cyprus', code: '+357' },
-  { name: 'Czech', country: 'Czechia', code: '+420' },
-  { name: 'Danish', country: 'Denmark', code: '+45' },
-  { name: 'Djiboutian', country: 'Djibouti', code: '+253' },
-  { name: 'Dominican', country: 'Dominican Republic', code: '+1-809' },
-  { name: 'Ecuadorian', country: 'Ecuador', code: '+593' },
   { name: 'Egyptian', country: 'Egypt', code: '+20' },
-  { name: 'Salvadoran', country: 'El Salvador', code: '+503' },
-  { name: 'Equatorial Guinean', country: 'Equatorial Guinea', code: '+240' },
-  { name: 'Eritrean', country: 'Eritrea', code: '+291' },
-  { name: 'Estonian', country: 'Estonia', code: '+372' },
-  { name: 'Eswatini', country: 'Eswatini', code: '+268' },
   { name: 'Ethiopian', country: 'Ethiopia', code: '+251' },
-  { name: 'Fijian', country: 'Fiji', code: '+679' },
-  { name: 'Finnish', country: 'Finland', code: '+358' },
+  { name: 'Filipino', country: 'Philippines', code: '+63' },
   { name: 'French', country: 'France', code: '+33' },
-  { name: 'Gabonese', country: 'Gabon', code: '+241' },
   { name: 'Gambian', country: 'Gambia', code: '+220' },
-  { name: 'Georgian', country: 'Georgia', code: '+995' },
   { name: 'German', country: 'Germany', code: '+49' },
   { name: 'Ghanaian', country: 'Ghana', code: '+233' },
-  { name: 'Greek', country: 'Greece', code: '+30' },
-  { name: 'Grenadian', country: 'Grenada', code: '+1-473' },
-  { name: 'Guatemalan', country: 'Guatemala', code: '+502' },
-  { name: 'Guinean', country: 'Guinea', code: '+224' },
-  { name: 'Guinea-Bissauan', country: 'Guinea-Bissau', code: '+245' },
-  { name: 'Guyanese', country: 'Guyana', code: '+592' },
-  { name: 'Haitian', country: 'Haiti', code: '+509' },
-  { name: 'Honduran', country: 'Honduras', code: '+504' },
-  { name: 'Hungarian', country: 'Hungary', code: '+36' },
-  { name: 'Icelandic', country: 'Iceland', code: '+354' },
   { name: 'Indian', country: 'India', code: '+91' },
   { name: 'Indonesian', country: 'Indonesia', code: '+62' },
-  { name: 'Iranian', country: 'Iran', code: '+98' },
-  { name: 'Iraqi', country: 'Iraq', code: '+964' },
   { name: 'Irish', country: 'Ireland', code: '+353' },
-  { name: 'Israeli', country: 'Israel', code: '+972' },
   { name: 'Italian', country: 'Italy', code: '+39' },
-  { name: 'Ivorian', country: "Côte d'Ivoire", code: '+225' },
   { name: 'Jamaican', country: 'Jamaica', code: '+1-876' },
-  { name: 'Japanese', country: 'Japan', code: '+81' },
-  { name: 'Jordanian', country: 'Jordan', code: '+962' },
-  { name: 'Kazakhstani', country: 'Kazakhstan', code: '+7' },
   { name: 'Kenyan', country: 'Kenya', code: '+254' },
-  { name: 'Kiribati', country: 'Kiribati', code: '+686' },
-  { name: 'Kuwaiti', country: 'Kuwait', code: '+965' },
-  { name: 'Kyrgyz', country: 'Kyrgyzstan', code: '+996' },
-  { name: 'Lao', country: 'Laos', code: '+856' },
-  { name: 'Latvian', country: 'Latvia', code: '+371' },
-  { name: 'Lebanese', country: 'Lebanon', code: '+961' },
-  { name: 'Lesotho', country: 'Lesotho', code: '+266' },
-  { name: 'Liberian', country: 'Liberia', code: '+231' },
-  { name: 'Libyan', country: 'Libya', code: '+218' },
-  { name: 'Liechtensteiner', country: 'Liechtenstein', code: '+423' },
-  { name: 'Lithuanian', country: 'Lithuania', code: '+370' },
-  { name: 'Luxembourgish', country: 'Luxembourg', code: '+352' },
-  { name: 'Malagasy', country: 'Madagascar', code: '+261' },
   { name: 'Malawian', country: 'Malawi', code: '+265' },
   { name: 'Malaysian', country: 'Malaysia', code: '+60' },
-  { name: 'Maldivian', country: 'Maldives', code: '+960' },
-  { name: 'Malian', country: 'Mali', code: '+223' },
-  { name: 'Maltese', country: 'Malta', code: '+356' },
-  { name: 'Marshallese', country: 'Marshall Islands', code: '+692' },
-  { name: 'Mauritanian', country: 'Mauritania', code: '+222' },
   { name: 'Mauritian', country: 'Mauritius', code: '+230' },
-  { name: 'Mexican', country: 'Mexico', code: '+52' },
-  { name: 'Micronesian', country: 'Micronesia', code: '+691' },
-  { name: 'Moldovan', country: 'Moldova', code: '+373' },
-  { name: 'Monacan', country: 'Monaco', code: '+377' },
-  { name: 'Mongolian', country: 'Mongolia', code: '+976' },
-  { name: 'Montenegrin', country: 'Montenegro', code: '+382' },
-  { name: 'Moroccan', country: 'Morocco', code: '+212' },
-  { name: 'Mozambican', country: 'Mozambique', code: '+258' },
-  { name: 'Myanmar', country: 'Myanmar', code: '+95' },
   { name: 'Namibian', country: 'Namibia', code: '+264' },
-  { name: 'Nauruan', country: 'Nauru', code: '+674' },
   { name: 'Nepalese', country: 'Nepal', code: '+977' },
   { name: 'New Zealander', country: 'New Zealand', code: '+64' },
-  { name: 'Nicaraguan', country: 'Nicaragua', code: '+505' },
-  { name: 'Nigerien', country: 'Niger', code: '+227' },
   { name: 'Nigerian', country: 'Nigeria', code: '+234' },
-  { name: 'North Korean', country: 'North Korea', code: '+850' },
-  { name: 'North Macedonian', country: 'North Macedonia', code: '+389' },
-  { name: 'Norwegian', country: 'Norway', code: '+47' },
-  { name: 'Omani', country: 'Oman', code: '+968' },
   { name: 'Pakistani', country: 'Pakistan', code: '+92' },
-  { name: 'Palauan', country: 'Palau', code: '+680' },
-  { name: 'Palestinian', country: 'Palestine', code: '+970' },
-  { name: 'Panamanian', country: 'Panama', code: '+507' },
-  { name: 'Papua New Guinean', country: 'Papua New Guinea', code: '+675' },
-  { name: 'Paraguayan', country: 'Paraguay', code: '+595' },
-  { name: 'Peruvian', country: 'Peru', code: '+51' },
-  { name: 'Filipino', country: 'Philippines', code: '+63' },
   { name: 'Polish', country: 'Poland', code: '+48' },
   { name: 'Portuguese', country: 'Portugal', code: '+351' },
-  { name: 'Qatari', country: 'Qatar', code: '+974' },
-  { name: 'Romanian', country: 'Romania', code: '+40' },
-  { name: 'Russian', country: 'Russia', code: '+7' },
   { name: 'Rwandan', country: 'Rwanda', code: '+250' },
-  { name: 'Saint Lucian', country: 'Saint Lucia', code: '+1-758' },
-  { name: 'Samoan', country: 'Samoa', code: '+685' },
-  { name: 'Sammarinese', country: 'San Marino', code: '+378' },
-  { name: 'Sao Tomean', country: 'São Tomé and Príncipe', code: '+239' },
   { name: 'Saudi', country: 'Saudi Arabia', code: '+966' },
-  { name: 'Senegalese', country: 'Senegal', code: '+221' },
-  { name: 'Serbian', country: 'Serbia', code: '+381' },
-  { name: 'Seychellois', country: 'Seychelles', code: '+248' },
   { name: 'Sierra Leonean', country: 'Sierra Leone', code: '+232' },
   { name: 'Singaporean', country: 'Singapore', code: '+65' },
-  { name: 'Slovak', country: 'Slovakia', code: '+421' },
-  { name: 'Slovenian', country: 'Slovenia', code: '+386' },
-  { name: 'Solomon Islander', country: 'Solomon Islands', code: '+677' },
-  { name: 'Somali', country: 'Somalia', code: '+252' },
   { name: 'South African', country: 'South Africa', code: '+27' },
-  { name: 'South Korean', country: 'South Korea', code: '+82' },
-  { name: 'South Sudanese', country: 'South Sudan', code: '+211' },
   { name: 'Spanish', country: 'Spain', code: '+34' },
   { name: 'Sri Lankan', country: 'Sri Lanka', code: '+94' },
-  { name: 'Sudanese', country: 'Sudan', code: '+249' },
-  { name: 'Surinamese', country: 'Suriname', code: '+597' },
-  { name: 'Swedish', country: 'Sweden', code: '+46' },
-  { name: 'Swiss', country: 'Switzerland', code: '+41' },
-  { name: 'Syrian', country: 'Syria', code: '+963' },
-  { name: 'Tajik', country: 'Tajikistan', code: '+992' },
   { name: 'Tanzanian', country: 'Tanzania', code: '+255' },
-  { name: 'Thai', country: 'Thailand', code: '+66' },
-  { name: 'Timorese', country: 'Timor-Leste', code: '+670' },
-  { name: 'Togolese', country: 'Togo', code: '+228' },
-  { name: 'Tongan', country: 'Tonga', code: '+676' },
-  { name: 'Trinidadian or Tobagonian', country: 'Trinidad and Tobago', code: '+1-868' },
-  { name: 'Tunisian', country: 'Tunisia', code: '+216' },
-  { name: 'Turkish', country: 'Turkey', code: '+90' },
-  { name: 'Turkmen', country: 'Turkmenistan', code: '+993' },
-  { name: 'Tuvaluan', country: 'Tuvalu', code: '+688' },
   { name: 'Ugandan', country: 'Uganda', code: '+256' },
-  { name: 'Ukrainian', country: 'Ukraine', code: '+380' },
   { name: 'Emirati', country: 'United Arab Emirates', code: '+971' },
   { name: 'American', country: 'United States', code: '+1' },
-  { name: 'Uruguayan', country: 'Uruguay', code: '+598' },
-  { name: 'Uzbek', country: 'Uzbekistan', code: '+998' },
-  { name: 'Vanuatuan', country: 'Vanuatu', code: '+678' },
-  { name: 'Venezuelan', country: 'Venezuela', code: '+58' },
-  { name: 'Vietnamese', country: 'Vietnam', code: '+84' },
-  { name: 'Yemeni', country: 'Yemen', code: '+967' },
   { name: 'Zambian', country: 'Zambia', code: '+260' },
   { name: 'Zimbabwean', country: 'Zimbabwe', code: '+263' },
 ];
@@ -431,7 +292,9 @@ function ApplyContent() {
     setPopupPhase('submitting');
 
     const normalizedEmail = email.trim().toLowerCase();
+    const trimmedName = fullName.trim();
     const fullPhone = `${phoneCode} ${phoneNumber.trim()}`;
+    let savedAppId = '';
 
     try {
       const [passportUrl, cvUrl, qualificationUrl] = await Promise.all([
@@ -441,10 +304,10 @@ function ApplyContent() {
       ]);
 
       const newAppRef = push(ref(db, 'applications'));
-      const applicationId = newAppRef.key;
+      savedAppId = newAppRef.key;
 
       await set(newAppRef, {
-        fullName: fullName.trim(),
+        fullName: trimmedName,
         email: normalizedEmail,
         phone: fullPhone,
         nationality,
@@ -460,8 +323,8 @@ function ApplyContent() {
 
       const emailKey = normalizedEmail.replace(/\./g, ',');
       await set(ref(db, `applicantIndex/${emailKey}`), {
-        applicationId,
-        fullName: fullName.trim(),
+        applicationId: savedAppId,
+        fullName: trimmedName,
         email: normalizedEmail,
         role,
         portalAccountCreated: false,
@@ -470,7 +333,7 @@ function ApplyContent() {
       try {
         localStorage.setItem(
           'ecuk_pending_portal_registration',
-          JSON.stringify({ email: normalizedEmail, fullName: fullName.trim() })
+          JSON.stringify({ email: normalizedEmail, fullName: trimmedName })
         );
       } catch {
         // ignore
@@ -479,9 +342,25 @@ function ApplyContent() {
       // continue visual confirmation flow
     }
 
-    setTimeout(() => {
+    // Immediately switch to "Your Application has been submitted" and dispatch confirmation email
+    setTimeout(async () => {
       setPopupPhase('submitted');
       playSmoothTone();
+      try {
+        await fetch('/api/notify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            eventType: 'application_submitted',
+            email: normalizedEmail,
+            fullName: trimmedName,
+            role,
+            applicationId: savedAppId,
+          }),
+        });
+      } catch {
+        // non-blocking
+      }
     }, 5000);
 
     setTimeout(() => {
@@ -641,33 +520,38 @@ function ApplyContent() {
             <h2 className="text-lg sm:text-xl font-extrabold text-slate-950">Documents</h2>
             <div>
               <label className="block text-base font-bold text-slate-900 mb-1">
-                International Passport (Image or File)
+                International Passport{' '}
+                <span className="text-sm font-normal text-slate-600">
+                  (Photo bio-data page showing your face · Image or PDF)
+                </span>
               </label>
               <input
                 type="file"
-                accept="image/*,.pdf,.doc,.docx"
+                accept="image/*,application/pdf"
                 onChange={(e) => setPassportFile(e.target.files?.[0] || null)}
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm sm:text-base text-slate-900 bg-white"
               />
             </div>
             <div>
               <label className="block text-base font-bold text-slate-900 mb-1">
-                Curriculum Vitae / CV (Image or File)
+                Curriculum Vitae / CV{' '}
+                <span className="text-sm font-normal text-slate-600">(Image or PDF)</span>
               </label>
               <input
                 type="file"
-                accept="image/*,.pdf,.doc,.docx"
+                accept="image/*,application/pdf"
                 onChange={(e) => setCvFile(e.target.files?.[0] || null)}
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm sm:text-base text-slate-900 bg-white"
               />
             </div>
             <div>
               <label className="block text-base font-bold text-slate-900 mb-1">
-                Care / Nursing Certificate (Image or File)
+                Care / Nursing Certificate{' '}
+                <span className="text-sm font-normal text-slate-600">(Image or PDF)</span>
               </label>
               <input
                 type="file"
-                accept="image/*,.pdf,.doc,.docx"
+                accept="image/*,application/pdf"
                 onChange={(e) => setCertificateFile(e.target.files?.[0] || null)}
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm sm:text-base text-slate-900 bg-white"
               />
