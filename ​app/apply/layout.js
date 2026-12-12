@@ -1,6 +1,6 @@
 export const metadata = {
   title: 'International Recruitment Application | Elderlycare UK',
-  description: 'Elderlycare UK International Recruitment Application',
+  description: 'International Recruitment Application',
 };
 
 export default function ApplyLayout({ children }) {
