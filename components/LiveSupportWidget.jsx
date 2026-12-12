@@ -20,13 +20,13 @@ function resolveThreadId() {
     : null;
   try {
     if (emailPart) {
-      sessionStorage.setItem('ecuk_support_thread_id', emailPart);
+      localStorage.setItem('ecuk_support_thread_id', emailPart);
       return emailPart;
     }
-    const existing = sessionStorage.getItem('ecuk_support_thread_id');
+    const existing = localStorage.getItem('ecuk_support_thread_id');
     if (existing) return existing;
     const created = `visitor_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    sessionStorage.setItem('ecuk_support_thread_id', created);
+    localStorage.setItem('ecuk_support_thread_id', created);
     return created;
   } catch {
     return emailPart || `visitor_${Date.now()}`;
@@ -49,7 +49,7 @@ export default function LiveSupportWidget() {
 
     let savedAgent = null;
     try {
-      const savedId = sessionStorage.getItem('ecuk_assigned_support_agent');
+      const savedId = localStorage.getItem('ecuk_assigned_support_agent');
       if (savedId) {
         savedAgent = SUPPORT_AGENTS.find((a) => a.id === savedId) || null;
       }
@@ -61,54 +61,50 @@ export default function LiveSupportWidget() {
       savedAgent || SUPPORT_AGENTS[Math.floor(Math.random() * SUPPORT_AGENTS.length)];
 
     try {
-      sessionStorage.setItem('ecuk_assigned_support_agent', chosen.id);
+      localStorage.setItem('ecuk_assigned_support_agent', chosen.id);
     } catch {
       // ignore
     }
 
-    const timer = setTimeout(async () => {
-      setAssignedAgent(chosen);
-      const userEmail = auth?.currentUser?.email || '';
-      try {
-        await set(ref(db, `supportThreads/${threadId}`), {
-          threadId,
-          category: userEmail ? 'applicant' : 'visitor',
-          visitorLabel: userEmail || `Visitor (${threadId.slice(-6)})`,
-          visitorEmail: userEmail,
-          agentId: chosen.id,
-          agentName: chosen.name,
-          agentPhoto: chosen.photo,
-          updatedAt: Date.now(),
-        });
-      } catch {
-        // ignore
-      }
-    }, 500);
+    setAssignedAgent(chosen);
+    const userEmail = auth?.currentUser?.email || '';
+    update(ref(db, `supportThreads/${threadId}`), {
+      threadId,
+      category: userEmail ? 'applicant' : 'visitor',
+      visitorLabel: userEmail || `Visitor (${threadId.slice(-6)})`,
+      visitorEmail: userEmail,
+      agentId: chosen.id,
+      agentName: chosen.name,
+      agentPhoto: chosen.photo,
+      updatedAt: Date.now(),
+    }).catch(() => {});
 
     const chatRef = ref(db, `chats/${threadId}/messages`);
     const unsub = onValue(chatRef, (snap) => {
       const val = snap.val() || {};
-      const list = Object.entries(val).map(([id, msg]) => ({ id, ...msg }));
+      const list = Object.entries(val)
+        .map(([id, msg]) => ({ id, ...msg }))
+        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
       setMessages(list);
     });
 
-    return () => {
-      clearTimeout(timer);
-      unsub();
-    };
+    return () => unsub();
   }, [open, threadId]);
 
   const handleSend = async (e) => {
     e.preventDefault();
     const text = inputText.trim();
-    if (!text || !threadId) return;
+    if (!text) return;
+
+    const activeThread = threadId || resolveThreadId();
+    if (!threadId) setThreadId(activeThread);
 
     const activeAgent = assignedAgent || SUPPORT_AGENTS[0];
     const senderEmail = auth?.currentUser?.email || '';
     setInputText('');
 
     try {
-      await push(ref(db, `chats/${threadId}/messages`), {
+      await push(ref(db, `chats/${activeThread}/messages`), {
         sender: senderEmail ? 'applicant' : 'visitor',
         senderEmail,
         agentName: activeAgent.name,
@@ -117,10 +113,10 @@ export default function LiveSupportWidget() {
         createdAt: Date.now(),
       });
 
-      await update(ref(db, `supportThreads/${threadId}`), {
-        threadId,
+      await set(ref(db, `supportThreads/${activeThread}`), {
+        threadId: activeThread,
         category: senderEmail ? 'applicant' : 'visitor',
-        visitorLabel: senderEmail || `Visitor (${threadId.slice(-6)})`,
+        visitorLabel: senderEmail || `Visitor (${activeThread.slice(-6)})`,
         visitorEmail: senderEmail,
         agentId: activeAgent.id,
         agentName: activeAgent.name,
@@ -142,7 +138,7 @@ export default function LiveSupportWidget() {
             setThreadId(resolveThreadId());
             setOpen(true);
           }}
-          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold shadow-md transition whitespace-nowrap"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-blue-900 hover:bg-blue-800 text-white text-xs sm:text-sm font-bold shadow-md transition whitespace-nowrap"
         >
           <MessageCircle className="w-4 h-4 shrink-0" />
           <span>Live Support</span>
@@ -183,10 +179,6 @@ export default function LiveSupportWidget() {
           </div>
 
           <div className="p-3.5 space-y-2.5 bg-slate-50 max-h-64 overflow-y-auto">
-            <div className="text-center text-xs font-semibold text-slate-600 bg-white border border-slate-200 rounded-xl px-3 py-2">
-              A live support agent will be assigned to you shortly.
-            </div>
-
             {assignedAgent && (
               <div className="flex items-start gap-2">
                 <img
