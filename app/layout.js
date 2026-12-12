@@ -5,10 +5,31 @@ import LiveChat from '@/components/LiveChat';
 import Footer from '@/components/Footer';
 
 export const metadata = {
-  title: 'Elderlycare UK | Compassionate Care & International Healthcare Careers',
-  description:
-    'Established in 1945 in Manchester, Elderlycare UK is a Top 100 UK Care Home organisation offering specialist elderly and dementia care and international sponsorship careers.',
+  metadataBase: new URL('https://elderlycare-uk-production.up.railway.app'),
+  title: 'Elderlycare UK',
+  description: 'Elderlycare UK International Recruitment & Care Services',
+  icons: {
+    icon: '/Elderlycarevid/Elderlycareuklogo.png',
+    apple: '/Elderlycarevid/Elderlycareuklogo.png',
+  },
+  openGraph: {
+    title: 'Elderlycare UK',
+    description: 'Elderlycare UK International Recruitment & Care Services',
+    images: [
+      {
+        url: '/Elderlycarevid/Elderlycareuklogo.png',
+        alt: 'Elderlycare UK Official Logo',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'Elderlycare UK',
+    description: 'Elderlycare UK International Recruitment & Care Services',
+    images: ['/Elderlycarevid/Elderlycareuklogo.png'],
+  },
 };
+
 
 export default function RootLayout({ children }) {
   return (
