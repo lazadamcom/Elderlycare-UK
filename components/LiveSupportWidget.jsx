@@ -145,7 +145,7 @@ export default function LiveSupportWidget() {
           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold shadow-md transition whitespace-nowrap"
         >
           <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-          <span>Live Support</span>
+          <span>Support</span>
         </button>
       ) : (
         <div className="w-[calc(100vw-1.5rem)] max-w-xs bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col">
@@ -164,10 +164,10 @@ export default function LiveSupportWidget() {
               )}
               <div className="min-w-0">
                 <p className="text-xs font-extrabold truncate">
-                  {assignedAgent ? assignedAgent.name : 'Live Support'}
+                  {assignedAgent ? assignedAgent.name : 'Support'}
                 </p>
                 <p className="text-[11px] text-blue-200 truncate">
-                  {assignedAgent ? 'Assigned Agent' : 'Assigning shortly'}
+                  {assignedAgent ? 'Assigned Agent' : 'Assigning'}
                 </p>
               </div>
             </div>
@@ -175,7 +175,7 @@ export default function LiveSupportWidget() {
             <button
               type="button"
               onClick={() => setOpen(false)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold shrink-0"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold shrink-0 whitespace-nowrap"
             >
               <span>Collapse</span>
               <ChevronDown className="w-3 h-3" />
@@ -246,7 +246,7 @@ export default function LiveSupportWidget() {
             />
             <button
               type="submit"
-              aria-label="Send message"
+              aria-label="Send"
               className="p-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white transition shrink-0"
             >
               <Send className="w-3.5 h-3.5" />
