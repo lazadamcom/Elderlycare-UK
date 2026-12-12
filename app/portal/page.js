@@ -109,14 +109,12 @@ function PortalContent() {
   const [resetSending, setResetSending] = useState(false);
   const [setupBanner, setSetupBanner] = useState(false);
 
-  // Live Check & Scanning state
   const [verificationActive, setVerificationActive] = useState(false);
-  const [verificationStep, setVerificationStep] = useState('live_check'); // 'live_check' | 'scanning' | 'completed'
+  const [verificationStep, setVerificationStep] = useState('live_check');
   const [capturedPhotoUrl, setCapturedPhotoUrl] = useState('');
   const [verificationProgress, setVerificationProgress] = useState(0);
   const scanCameraInputRef = useRef(null);
 
-  // Dashboard state
   const [application, setApplication] = useState(null);
   const [appLoading, setAppLoading] = useState(false);
   const [paymentNotice, setPaymentNotice] = useState('');
@@ -297,7 +295,7 @@ function PortalContent() {
       return;
     }
     if (phoneInput && !isValidPhoneNumber(phoneInput)) {
-      setPhoneError('Please enter a valid phone number.');
+      setPhoneError('Phone number is incorrect.');
       return;
     }
     if (password.length < 6) {
@@ -486,7 +484,6 @@ function PortalContent() {
     );
   }
 
-  // AUTH VIEW
   if (!user) {
     const activeGuard = getAttemptState(email);
     const isLocked = activeGuard.lockedUntil > nowMs;
@@ -520,7 +517,7 @@ function PortalContent() {
                   setAttemptNotice('');
                   setResetMessage('');
                 }}
-                className={`py-2 px-3 rounded-lg text-sm font-bold transition ${
+                className={`py-2 px-3 rounded-lg text-sm font-bold transition whitespace-nowrap ${
                   mode === 'login' ? 'bg-white text-blue-900 shadow-xs' : 'text-slate-600'
                 }`}
               >
@@ -534,7 +531,7 @@ function PortalContent() {
                   setAttemptNotice('');
                   setResetMessage('');
                 }}
-                className={`py-2 px-3 rounded-lg text-sm font-bold transition ${
+                className={`py-2 px-3 rounded-lg text-sm font-bold transition whitespace-nowrap ${
                   mode === 'register' ? 'bg-white text-blue-900 shadow-xs' : 'text-slate-600'
                 }`}
               >
@@ -548,9 +545,9 @@ function PortalContent() {
                 {authError === MSG_NO_APPLICATION && (
                   <Link
                     href="/apply"
-                    className="inline-flex items-center gap-1.5 text-blue-800 font-bold underline"
+                    className="inline-flex items-center gap-1.5 text-blue-800 font-bold underline whitespace-nowrap"
                   >
-                    <span>Go to Application</span>
+                    <span>Apply Now</span>
                     <ArrowRight className="w-4 h-4 shrink-0" />
                   </Link>
                 )}
@@ -592,9 +589,7 @@ function PortalContent() {
 
               {mode === 'register' && (
                 <div>
-                  <label className="block text-sm font-bold text-slate-900 mb-1">
-                    Phone Number
-                  </label>
+                  <label className="block text-sm font-bold text-slate-900 mb-1">Phone</label>
                   <input
                     type="tel"
                     value={phoneInput}
@@ -619,7 +614,7 @@ function PortalContent() {
                       type="button"
                       disabled={resetSending}
                       onClick={handleForgotPassword}
-                      className="text-xs font-bold text-blue-700 hover:text-blue-900 underline shrink-0"
+                      className="text-xs font-bold text-blue-700 hover:text-blue-900 underline shrink-0 whitespace-nowrap"
                     >
                       {resetSending ? 'Sending...' : 'Forgot Password?'}
                     </button>
@@ -680,14 +675,14 @@ function PortalContent() {
               <button
                 type="submit"
                 disabled={authSubmitting || (mode === 'login' && isLocked)}
-                className="w-full py-3 px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold shadow-xs disabled:opacity-60 transition flex items-center justify-center gap-2"
+                className="w-full py-3 px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold shadow-xs disabled:opacity-60 transition flex items-center justify-center gap-2 whitespace-nowrap"
               >
                 {authSubmitting && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
                 <span>
                   {mode === 'register'
-                    ? 'Create Portal Account'
+                    ? 'Create Account'
                     : isLocked
-                      ? 'Temporarily Locked'
+                      ? 'Locked'
                       : 'Sign In'}
                 </span>
               </button>
@@ -698,7 +693,6 @@ function PortalContent() {
     );
   }
 
-  // LIVE CHECK, SCANNING & COMPLETION STEP BEFORE PORTAL OPENS
   if (verificationActive) {
     return (
       <div className="py-8 sm:py-12">
@@ -718,7 +712,7 @@ function PortalContent() {
             animation: scanSweep 2.2s ease-in-out infinite;
           }
         `}</style>
-        <div className="max-w-3xl mx-auto px-4 sm:px-6 space-y-5">
+        <div className="max-w-3xl mx-auto px-4 sm:px-6">
           <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-7 shadow-sm space-y-5">
             {verificationStep === 'live_check' && (
               <>
@@ -734,10 +728,10 @@ function PortalContent() {
                 <button
                   type="button"
                   onClick={() => scanCameraInputRef.current?.click()}
-                  className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold transition"
+                  className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold transition whitespace-nowrap"
                 >
                   <Camera className="w-4 h-4 shrink-0" />
-                  <span>Start Live Check</span>
+                  <span>Start Check</span>
                 </button>
               </>
             )}
@@ -788,13 +782,13 @@ function PortalContent() {
                 <div className="flex items-center gap-2.5 text-emerald-700">
                   <CheckCircle2 className="w-6 h-6 shrink-0" />
                   <h2 className="text-xl sm:text-2xl font-extrabold text-slate-950">
-                    Live Check Successfully Completed
+                    Live check successfully completed
                   </h2>
                 </div>
                 <button
                   type="button"
                   onClick={() => setVerificationActive(false)}
-                  className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold transition"
+                  className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold transition whitespace-nowrap"
                 >
                   <span>Open Portal</span>
                   <ArrowRight className="w-4 h-4 shrink-0" />
@@ -813,7 +807,6 @@ function PortalContent() {
   const issuedAt = application?.cosWindowIssuedAt || nowMs;
   const countdown = formatCountdown(issuedAt + FORTY_EIGHT_HOURS_MS - nowMs);
 
-  // AUTHENTICATED APPLICANT DASHBOARD
   return (
     <div className="py-6 sm:py-10">
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
@@ -839,7 +832,7 @@ function PortalContent() {
           <button
             type="button"
             onClick={() => signOut(auth)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs sm:text-sm font-bold transition shrink-0"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs sm:text-sm font-bold transition shrink-0 whitespace-nowrap"
           >
             <LogOut className="w-4 h-4 shrink-0" />
             <span>Sign Out</span>
@@ -857,7 +850,7 @@ function PortalContent() {
             </p>
             <Link
               href="/apply"
-              className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-blue-700 text-white text-sm font-bold"
+              className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-blue-700 text-white text-sm font-bold whitespace-nowrap"
             >
               <span>Apply Now</span>
               <ArrowRight className="w-4 h-4 shrink-0" />
@@ -865,14 +858,13 @@ function PortalContent() {
           </div>
         ) : (
           <div className="grid lg:grid-cols-12 gap-6 items-start">
-            {/* First Main Box: Prominent Application Status + Collapsible Details & Documents */}
             <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5 min-w-0">
               <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
-                <h2 className="text-xl sm:text-2xl font-extrabold text-slate-950 flex items-center gap-2 min-w-0">
-                  <Clock className="w-5 h-5 sm:w-6 sm:h-6 text-blue-700 shrink-0" />
+                <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-950 flex items-center gap-2 min-w-0">
+                  <Clock className="w-6 h-6 text-blue-700 shrink-0" />
                   <span className="truncate">Application Status</span>
                 </h2>
-                <span className="text-xs font-mono font-bold text-slate-700 bg-slate-100 px-2.5 py-1 rounded-md shrink-0">
+                <span className="text-xs font-mono font-bold text-slate-700 bg-slate-100 px-2.5 py-1 rounded-md shrink-0 whitespace-nowrap">
                   ID: {shortRefId}
                 </span>
               </div>
@@ -895,7 +887,6 @@ function PortalContent() {
                 </p>
               </div>
 
-              {/* Collapsible: Submitted Personal Details */}
               <div className="border border-slate-200 rounded-xl overflow-hidden">
                 <button
                   type="button"
@@ -926,7 +917,7 @@ function PortalContent() {
                       </dd>
                     </div>
                     <div>
-                      <dt className="text-slate-500 font-semibold">Phone Number</dt>
+                      <dt className="text-slate-500 font-semibold">Phone</dt>
                       <dd className="font-bold text-slate-900 mt-0.5">{application.phone}</dd>
                     </div>
                     <div>
@@ -949,7 +940,6 @@ function PortalContent() {
                 )}
               </div>
 
-              {/* Collapsible: Submitted Documents */}
               <div className="border border-slate-200 rounded-xl overflow-hidden">
                 <button
                   type="button"
@@ -1016,7 +1006,6 @@ function PortalContent() {
               </div>
             </div>
 
-            {/* Compact CoS Fee Card + 48-Hour Timer */}
             <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4 min-w-0">
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-3 border-b border-slate-100">
                 <div className="space-y-1.5 min-w-0">
@@ -1029,10 +1018,10 @@ function PortalContent() {
                   </h2>
                 </div>
                 <div className="flex sm:block items-center justify-between bg-blue-950 text-white px-3.5 py-2 rounded-xl shrink-0">
-                  <p className="text-[11px] uppercase tracking-wider text-blue-200 font-bold">
+                  <p className="text-[11px] uppercase tracking-wider text-blue-200 font-bold whitespace-nowrap">
                     Standard Fee
                   </p>
-                  <p className="text-lg sm:text-2xl font-extrabold">£120</p>
+                  <p className="text-lg sm:text-2xl font-extrabold whitespace-nowrap">£120</p>
                 </div>
               </div>
 
@@ -1044,7 +1033,7 @@ function PortalContent() {
                   </p>
                 </div>
                 <span
-                  className={`text-xs font-mono font-extrabold px-2.5 py-1 rounded-lg shrink-0 ${
+                  className={`text-xs font-mono font-extrabold px-2.5 py-1 rounded-lg shrink-0 whitespace-nowrap ${
                     countdown.expired
                       ? 'bg-red-100 text-red-800'
                       : 'bg-amber-100 text-amber-900'
@@ -1068,7 +1057,7 @@ function PortalContent() {
                     'Payment processing is being finalised. Please contact Live Support if needed.'
                   )
                 }
-                className="w-full py-3 px-4 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs sm:text-sm font-bold transition flex items-center justify-center gap-2"
+                className="w-full py-3 px-4 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs sm:text-sm font-bold transition flex items-center justify-center gap-2 whitespace-nowrap"
               >
                 <CreditCard className="w-4 h-4 shrink-0" />
                 <span>Pay CoS Fee (£120)</span>
