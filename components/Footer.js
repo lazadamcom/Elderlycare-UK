@@ -1,16 +1,16 @@
-import Link from 'next/link';
-import { MapPin, Phone, Mail, ShieldCheck, Award } from 'lucide-react';
 'use client';
+
+import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-
-// Inside your Footer component before return:
-const pathname = usePathname();
-if (pathname?.startsWith('/portal') || pathname?.startsWith('/admin')) {
-  return null;
-}
-
+import { MapPin, ShieldCheck, Award } from 'lucide-react';
 
 export default function Footer() {
+  const pathname = usePathname();
+
+  if (pathname?.startsWith('/portal') || pathname?.startsWith('/admin')) {
+    return null;
+  }
+
   return (
     <footer id="official-footer" className="bg-slate-950 text-slate-200 border-t border-slate-800">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 grid md:grid-cols-3 gap-10">
@@ -46,11 +46,11 @@ export default function Footer() {
         </div>
 
         <div>
-          <h3 className="text-lg font-bold text-white mb-4">Quick Links & Governance</h3>
+          <h3 className="text-lg font-bold text-white mb-4">Quick Links &amp; Governance</h3>
           <ul className="space-y-2.5 text-base">
             <li>
               <Link href="/jobs" className="text-slate-300 hover:text-white transition">
-                Current Care & Nursing Vacancies
+                Current Care &amp; Nursing Vacancies
               </Link>
             </li>
             <li>
@@ -60,12 +60,12 @@ export default function Footer() {
             </li>
             <li>
               <Link href="/portal" className="text-slate-300 hover:text-white transition">
-                Applicant Status & CoS Payment Portal
+                Applicant Status &amp; CoS Payment Portal
               </Link>
             </li>
             <li className="pt-2 flex items-center gap-2 text-sm text-emerald-400 font-semibold">
               <ShieldCheck className="w-4 h-4" />
-              <span>UK Visas & Immigration Licensed Sponsor</span>
+              <span>UK Visas &amp; Immigration Licensed Sponsor</span>
             </li>
             <li className="flex items-center gap-2 text-sm text-amber-300 font-semibold">
               <Award className="w-4 h-4" />
