@@ -497,6 +497,60 @@ function PortalContent() {
     );
   }
 
+    if (!user) {
+    const activeGuard = getAttemptState(email);
+    const isLocked = activeGuard.lockedUntil > nowMs;
+
+    return (
+      <div className="min-h-screen bg-slate-50">
+        <header className="bg-blue-950 text-white border-b border-blue-800">
+          <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+            <Link href="/" className="font-extrabold text-base sm:text-lg truncate">
+              Elderlycare UK Portal
+            </Link>
+            <button
+              type="button"
+              onClick={() => setPortalMenuOpen((prev) => !prev)}
+              aria-label="Toggle Portal Menu"
+              className="p-2 rounded-xl border border-blue-700 bg-blue-900 hover:bg-blue-800 text-white transition"
+            >
+              {portalMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            </button>
+          </div>
+
+          {portalMenuOpen && (
+            <div className="bg-blue-950 border-t border-blue-800 px-4 py-3 space-y-1.5">
+              <div className="max-w-5xl mx-auto flex flex-col gap-1">
+                <Link
+                  href="/"
+                  onClick={() => setPortalMenuOpen(false)}
+                  className="px-3 py-2 rounded-xl text-sm font-bold text-white hover:bg-blue-900"
+                >
+                  Home
+                </Link>
+                <Link
+                  href="/portal"
+                  onClick={() => setPortalMenuOpen(false)}
+                  className="px-3 py-2 rounded-xl text-sm font-bold text-white hover:bg-blue-900"
+                >
+                  Applicant Portal
+                </Link>
+                <Link
+                  href="/apply"
+                  onClick={() => setPortalMenuOpen(false)}
+                  className="px-3 py-2 rounded-xl text-sm font-bold bg-blue-600 text-white"
+                >
+                  Apply
+                </Link>
+              </div>
+            </div>
+          )}
+        </header>
+
+        <div className="py-6 sm:py-10">
+          {/* existing setupBanner + Sign In / Create Account card */}
+
+      
   if (!user) {
     const activeGuard = getAttemptState(email);
     const isLocked = activeGuard.lockedUntil > nowMs;
