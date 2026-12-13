@@ -50,8 +50,13 @@ export default function HomePage() {
       {/* Top Bar with Hamburger Menu */}
       <header className="sticky top-0 z-30 bg-blue-950/95 backdrop-blur border-b border-blue-800 text-white">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
-          <Link href="/" className="font-extrabold text-base sm:text-lg tracking-tight truncate">
-            Elderlycare UK
+          <Link href="/" className="inline-flex items-center gap-2.5 font-extrabold text-base sm:text-lg tracking-tight truncate">
+            <img
+              src="/Elderlycarevid/Elderlycareuklogo.png"
+              alt="Elderlycare UK Logo"
+              className="w-8 h-8 rounded-lg object-contain bg-white p-0.5 shrink-0"
+            />
+            <span className="truncate">Elderlycare UK</span>
           </Link>
 
           <button
