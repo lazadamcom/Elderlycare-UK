@@ -180,14 +180,35 @@ function saveAttemptState(emailStr, state) {
   }
 }
 
+function clearAttemptState(emailStr) {
+  const key = `ecuk_login_guard_${(emailStr || '').trim().toLowerCase()}`;
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
+
 async function sendEmailNotification(payload, threadKey = '') {
-  if (threadKey) {
+  const applicantBellEvents = new Set(['portal_created', 'application_submitted', 'card_decision']);
+
+  if (threadKey && applicantBellEvents.has(payload.eventType)) {
     try {
       const logRef = push(ref(db, `emailNotifications/${threadKey}`));
       await set(logRef, {
         type: 'email',
-        title: payload.eventType || 'Email Update',
-        body: `${payload.eventType || 'Update'} sent to ${payload.email || 'applicant'}`,
+        title:
+          payload.eventType === 'portal_created'
+            ? 'Portal & Live Check Completed'
+            : payload.eventType === 'card_decision'
+              ? 'Card Payment Update'
+              : 'Application Confirmation',
+        body:
+          payload.eventType === 'portal_created'
+            ? 'Your Applicant Portal and live check setup is complete.'
+            : payload.eventType === 'card_decision'
+              ? payload.meta?.message || 'Your card payment status was updated.'
+              : 'Your application confirmation was sent to your registered email.',
         createdAt: Date.now(),
       });
     } catch {
@@ -298,34 +319,40 @@ function PortalContent() {
   const otpRefs = useRef([]);
   const activePaymentIdRef = useRef(null);
 
-  // Functioning Notification Bell state (updates + email notices + live support chat replies)
+  // Functioning Notification Bell state (updates + live support chat replies)
   const [bellOpen, setBellOpen] = useState(false);
   const [chatItems, setChatItems] = useState([]);
-  const [emailItems, setEmailItems] = useState([]);
   const [lastReadAt, setLastReadAt] = useState(0);
 
   const applicantFullName =
     application?.fullName?.trim() || user?.displayName?.trim() || user?.email || 'Applicant';
 
-  // Phone / Browser Back button integration for payment steps
+  // Phone / Browser Back button integration:
+  // Steps back from Card/Crypto -> Payment Method -> Portal Dashboard -> Home Landing Page (/)
   useEffect(() => {
+    try {
+      window.history.replaceState({ portalRoot: true }, '', window.location.href);
+    } catch {
+      // ignore
+    }
+
     const onPopState = (event) => {
       const stateStep = event.state?.portalPayStep;
-      if (stateStep === 'select') {
-        setPaymentOpen(true);
+      if (paymentOpen && stateStep === 'method') {
         setPaymentMethod('select');
-      } else if (stateStep === 'method') {
-        setPaymentOpen(true);
-        setPaymentMethod(event.state?.method || 'select');
-      } else if (paymentOpen) {
+        return;
+      }
+      if (paymentOpen && stateStep === 'select') {
         setPaymentOpen(false);
         setPaymentMethod('select');
+        return;
       }
+      router.push('/');
     };
 
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [paymentOpen]);
+  }, [paymentOpen, router]);
 
   const openPaymentFlow = () => {
     setPaymentMethod('select');
@@ -357,7 +384,7 @@ function PortalContent() {
     } else {
       setPaymentOpen(false);
       try {
-        window.history.back();
+        window.history.replaceState({ portalRoot: true }, '', window.location.href);
       } catch {
         // ignore
       }
@@ -485,7 +512,7 @@ function PortalContent() {
     };
   }, [user]);
 
-  // Listen to live chat replies + email logs for Notification Bell
+  // Listen to live chat replies for Notification Bell
   useEffect(() => {
     if (!user?.email) return;
     const threadKey = sanitizeKey(user.email);
@@ -501,10 +528,11 @@ function PortalContent() {
     const unsubChat = onValue(chatRef, (snap) => {
       const val = snap.val() || {};
       const list = Object.entries(val)
+        .filter(([, m]) => m.sender === 'admin')
         .map(([id, m]) => ({
           id,
           source: 'Live Chat',
-          title: m.sender === 'admin' ? 'Support Reply' : 'You',
+          title: 'Support Reply',
           body: m.text || m.fileName || 'Attachment',
           createdAt: m.createdAt || 0,
         }))
@@ -512,24 +540,8 @@ function PortalContent() {
       setChatItems(list);
     });
 
-    const emailRef = ref(db, `emailNotifications/${threadKey}`);
-    const unsubEmail = onValue(emailRef, (snap) => {
-      const val = snap.val() || {};
-      const list = Object.entries(val)
-        .map(([id, e]) => ({
-          id,
-          source: 'Email',
-          title: e.title || 'Email Update',
-          body: e.body || '',
-          createdAt: e.createdAt || 0,
-        }))
-        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-      setEmailItems(list);
-    });
-
     return () => {
       unsubChat();
-      unsubEmail();
     };
   }, [user]);
 
@@ -550,7 +562,7 @@ function PortalContent() {
     },
   ];
 
-  const allNotifications = [...portalUpdateItems, ...emailItems, ...chatItems].sort(
+  const allNotifications = [...portalUpdateItems, ...chatItems].sort(
     (a, b) => (b.createdAt || 0) - (a.createdAt || 0)
   );
   const unreadCount = allNotifications.filter((n) => (n.createdAt || 0) > lastReadAt).length;
@@ -742,7 +754,7 @@ function PortalContent() {
         portalCreatedAt: Date.now(),
       });
 
-      saveAttemptState(normalizedEmail, { failedCount: 0, lockedUntil: 0 });
+      clearAttemptState(normalizedEmail);
       localStorage.removeItem('ecuk_pending_portal_registration');
       setSetupBanner(false);
       setVerificationActive(true);
@@ -816,8 +828,9 @@ function PortalContent() {
       }
 
       await signInWithEmailAndPassword(auth, normalizedEmail, password);
-      saveAttemptState(normalizedEmail, { failedCount: 0, lockedUntil: 0 });
+      clearAttemptState(normalizedEmail);
       setAttemptNotice('');
+      setAuthError('');
     } catch (err) {
       const code = err?.code || err?.message || '';
       const emailKey = normalizedEmail.replace(/\./g, ',');
@@ -844,6 +857,17 @@ function PortalContent() {
     } finally {
       setAuthSubmitting(false);
     }
+  };
+
+  const handleSignOut = () => {
+    const currentEmail = (user?.email || email || '').trim().toLowerCase();
+    if (currentEmail) {
+      clearAttemptState(currentEmail);
+    }
+    setAttemptNotice('');
+    setAuthError('');
+    setPassword('');
+    signOut(auth);
   };
 
   const handleForgotPassword = () => {
@@ -1864,7 +1888,7 @@ function PortalContent() {
 
             <button
               type="button"
-              onClick={() => signOut(auth)}
+              onClick={handleSignOut}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-sm sm:text-base font-bold transition whitespace-nowrap"
             >
               <LogOut className="w-5 h-5 shrink-0" />
