@@ -29,11 +29,13 @@ const ADMIN_TABS = [
 export default function AdminPage() {
   const [activeTab, setActiveTab] = useState('card');
   const [cardPayments, setCardPayments] = useState([]);
+  const [cryptoPayments, setCryptoPayments] = useState([]);
   const [applications, setApplications] = useState([]);
   const [chatThreads, setChatThreads] = useState([]);
-  const [selectedThreadKey, setSelectedThreadKey] = useState('');
+  const [selectedThread, setSelectedThread] = useState(null); // { basePath, threadKey }
   const [threadMessages, setThreadMessages] = useState([]);
   const [replyText, setReplyText] = useState('');
+  const [selectedFile, setSelectedFile] = useState(null);
   const [uploadingFile, setUploadingFile] = useState(false);
   const [busyActionId, setBusyActionId] = useState('');
   const [reopenedAppId, setReopenedAppId] = useState('');
@@ -53,6 +55,18 @@ export default function AdminPage() {
   }, []);
 
   useEffect(() => {
+    const cryptoRef = ref(db, 'cryptoPayments');
+    const unsub = onValue(cryptoRef, (snap) => {
+      const val = snap.val() || {};
+      const rows = Object.entries(val)
+        .map(([id, item]) => ({ id, ...item }))
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      setCryptoPayments(rows);
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
     const appsRef = ref(db, 'applications');
     const unsub = onValue(appsRef, (snap) => {
       const val = snap.val() || {};
@@ -62,30 +76,70 @@ export default function AdminPage() {
     return () => unsub();
   }, []);
 
+  // Merge both supportChats and chats so visitor and applicant live chats both appear
   useEffect(() => {
-    const chatsRef = ref(db, 'supportChats');
-    const unsub = onValue(chatsRef, (snap) => {
-      const val = snap.val() || {};
-      const threads = Object.entries(val)
-        .map(([key, thread]) => ({
+    let supportData = {};
+    let legacyData = {};
+
+    const syncThreads = () => {
+      const merged = [];
+
+      Object.entries(supportData).forEach(([key, thread]) => {
+        const meta = thread?.meta || {};
+        const msgs = Object.values(thread?.messages || {});
+        const latestMsg = msgs[msgs.length - 1] || {};
+        merged.push({
+          uid: `supportChats/${key}`,
+          basePath: 'supportChats',
           threadKey: key,
-          ...(thread.meta || {}),
-        }))
-        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-      setChatThreads(threads);
-      if (!selectedThreadKey && threads.length > 0) {
-        setSelectedThreadKey(threads[0].threadKey);
-      }
+          label: meta.applicantName || meta.applicantEmail || latestMsg.senderName || key,
+          lastMessage: meta.lastMessage || latestMsg.text || latestMsg.fileName || '',
+          updatedAt: meta.updatedAt || latestMsg.createdAt || 0,
+        });
+      });
+
+      Object.entries(legacyData).forEach(([key, thread]) => {
+        const meta = thread?.meta || {};
+        const msgs = Object.values(thread?.messages || {});
+        const latestMsg = msgs[msgs.length - 1] || {};
+        merged.push({
+          uid: `chats/${key}`,
+          basePath: 'chats',
+          threadKey: key,
+          label: meta.applicantName || meta.applicantEmail || latestMsg.senderName || key,
+          lastMessage: meta.lastMessage || latestMsg.text || latestMsg.fileName || '',
+          updatedAt: meta.updatedAt || latestMsg.createdAt || 0,
+        });
+      });
+
+      merged.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      setChatThreads(merged);
+      setSelectedThread((prev) => prev || (merged.length > 0 ? merged[0] : null));
+    };
+
+    const unsubSupport = onValue(ref(db, 'supportChats'), (snap) => {
+      supportData = snap.val() || {};
+      syncThreads();
     });
-    return () => unsub();
-  }, [selectedThreadKey]);
+
+    const unsubLegacy = onValue(ref(db, 'chats'), (snap) => {
+      legacyData = snap.val() || {};
+      syncThreads();
+    });
+
+    return () => {
+      unsubSupport();
+      unsubLegacy();
+    };
+  }, []);
 
   useEffect(() => {
-    if (!selectedThreadKey) {
+    if (!selectedThread?.threadKey) {
       setThreadMessages([]);
       return;
     }
-    const msgsRef = ref(db, `supportChats/${selectedThreadKey}/messages`);
+    const basePath = selectedThread.basePath || 'supportChats';
+    const msgsRef = ref(db, `${basePath}/${selectedThread.threadKey}/messages`);
     const unsub = onValue(msgsRef, (snap) => {
       const val = snap.val() || {};
       const list = Object.entries(val)
@@ -94,7 +148,7 @@ export default function AdminPage() {
       setThreadMessages(list);
     });
     return () => unsub();
-  }, [selectedThreadKey]);
+  }, [selectedThread]);
 
   useEffect(() => {
     if (chatBoxRef.current) {
@@ -126,15 +180,46 @@ export default function AdminPage() {
         adminUpdatedAt: Date.now(),
       });
 
-      if (payment.applicantEmail) {
+      if (action === 'approved' && payment.applicantEmail) {
         await fetch('/api/email', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            eventType: 'card_decision',
+            eventType: 'card_payment_received',
             email: payment.applicantEmail,
             fullName: payment.cardholderName || 'Applicant',
-            meta: { paymentId: id, action, message, amount: '€120' },
+            subject: 'Elderlycare UK — €120 Card Payment Received',
+            meta: { paymentId: id, amount: '€120' },
+          }),
+        }).catch(() => {});
+      }
+    } finally {
+      setBusyActionId('');
+    }
+  };
+
+  const handleApproveCryptoPayment = async (cryptoItem) => {
+    const id = cryptoItem.id || cryptoItem.paymentId;
+    if (!id) return;
+    setBusyActionId(`crypto_${id}`);
+    const cryptoAmt = cryptoItem.cryptoAmount || '€120';
+
+    try {
+      await update(ref(db, `cryptoPayments/${id}`), {
+        status: 'approved',
+        adminUpdatedAt: Date.now(),
+      });
+
+      if (cryptoItem.applicantEmail) {
+        await fetch('/api/email', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            eventType: 'crypto_payment_received',
+            email: cryptoItem.applicantEmail,
+            fullName: cryptoItem.applicantName || 'Applicant',
+            subject: `Elderlycare UK — €120 (${cryptoAmt}) Payment Received`,
+            meta: { paymentId: id, amountEur: '€120', cryptoAmount: cryptoAmt },
           }),
         }).catch(() => {});
       }
@@ -144,8 +229,10 @@ export default function AdminPage() {
   };
 
   const appendChatMessage = async ({ text = '', fileUrl = '', fileName = '' }) => {
-    if (!selectedThreadKey || (!text.trim() && !fileUrl)) return;
-    const msgRef = push(ref(db, `supportChats/${selectedThreadKey}/messages`));
+    const target = selectedThread || chatThreads[0];
+    if (!target?.threadKey || (!text.trim() && !fileUrl)) return;
+    const basePath = target.basePath || 'supportChats';
+    const msgRef = push(ref(db, `${basePath}/${target.threadKey}/messages`));
     await set(msgRef, {
       sender: 'admin',
       senderName: 'Support',
@@ -155,7 +242,7 @@ export default function AdminPage() {
       createdAt: Date.now(),
     });
 
-    await update(ref(db, `supportChats/${selectedThreadKey}/meta`), {
+    await update(ref(db, `${basePath}/${target.threadKey}/meta`), {
       lastMessage: text.trim() || fileName || 'Attachment',
       updatedAt: Date.now(),
     });
@@ -164,20 +251,19 @@ export default function AdminPage() {
   const handleAdminChatReply = async (e) => {
     e.preventDefault();
     const trimmed = replyText.trim();
-    if (!trimmed || !selectedThreadKey) return;
+    if (!trimmed) return;
     setReplyText('');
     await appendChatMessage({ text: trimmed });
   };
 
-  const handleAdminFileUpload = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file || !selectedThreadKey) return;
+  const handleStandardFileUpload = async () => {
+    if (!selectedFile) return;
     setUploadingFile(true);
     try {
       const cloudName = process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME || 'dgj68k69x';
       const uploadPreset = process.env.NEXT_PUBLIC_CLOUDINARY_UPLOAD_PRESET || 'elderlycare_docs';
       const fd = new FormData();
-      fd.append('file', file);
+      fd.append('file', selectedFile);
       fd.append('upload_preset', uploadPreset);
 
       const res = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/auto/upload`, {
@@ -187,13 +273,15 @@ export default function AdminPage() {
       const data = await res.json();
       if (res.ok && data.secure_url) {
         await appendChatMessage({
-          text: file.name,
+          text: replyText.trim() || selectedFile.name,
           fileUrl: data.secure_url,
-          fileName: file.name,
+          fileName: selectedFile.name,
         });
+        setReplyText('');
       }
     } finally {
       setUploadingFile(false);
+      setSelectedFile(null);
       if (chatFileInputRef.current) chatFileInputRef.current.value = '';
     }
   };
@@ -395,24 +483,44 @@ export default function AdminPage() {
         )}
 
         {activeTab === 'crypto' && (
-          <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
-            <h2 className="text-xl font-extrabold text-slate-950">Crypto Wallets (€120)</h2>
-            <div className="space-y-3 text-sm">
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
-                <p className="font-bold text-blue-950">BTC (Bitcoin)</p>
-                <p className="font-mono text-xs mt-1 break-all">16GZmP9ybu1m1wYvzG5D4Q6aCrxn3ebYgU</p>
+          <div className="space-y-4">
+            <h2 className="text-xl font-extrabold text-slate-950">Crypto Payments (€120)</h2>
+
+            {cryptoPayments.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-600">
+                No crypto payment selections yet.
               </div>
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
-                <p className="font-bold text-blue-950">USDT (TRC20)</p>
-                <p className="font-mono text-xs mt-1 break-all">TJKxnXkwhH8fC9qY9g8YXvCoHSqyZ1oR12</p>
+            ) : (
+              <div className="grid gap-4">
+                {cryptoPayments.map((c) => (
+                  <div
+                    key={c.id}
+                    className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-wrap items-center justify-between gap-4"
+                  >
+                    <div className="space-y-1">
+                      <p className="text-base font-extrabold text-slate-950">
+                        {c.applicantName || 'Applicant'} ·{' '}
+                        <span className="text-blue-900">{c.cryptoAmount || '€120'}</span>
+                      </p>
+                      <p className="text-xs text-slate-600">
+                        {c.applicantEmail || '—'} · {c.networkLabel || ''} · Status:{' '}
+                        <strong className="uppercase">{c.status || 'pending'}</strong>
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={busyActionId === `crypto_${c.id}`}
+                      onClick={() => handleApproveCryptoPayment(c)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Approve</span>
+                    </button>
+                  </div>
+                ))}
               </div>
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
-                <p className="font-bold text-blue-950">USDT (BEP20)</p>
-                <p className="font-mono text-xs mt-1 break-all">
-                  0x4f8179631d4af8e05ae09b1182813ee65d421918
-                </p>
-              </div>
-            </div>
+            )}
           </div>
         )}
 
@@ -519,18 +627,16 @@ export default function AdminPage() {
               ) : (
                 chatThreads.map((t) => (
                   <button
-                    key={t.threadKey}
+                    key={t.uid}
                     type="button"
-                    onClick={() => setSelectedThreadKey(t.threadKey)}
+                    onClick={() => setSelectedThread(t)}
                     className={`w-full p-3 rounded-xl text-left border transition ${
-                      selectedThreadKey === t.threadKey
+                      selectedThread?.uid === t.uid
                         ? 'bg-blue-50 border-blue-600'
                         : 'bg-slate-50 border-slate-200'
                     }`}
                   >
-                    <p className="text-sm font-bold text-slate-950 truncate">
-                      {t.applicantName || t.applicantEmail || t.threadKey}
-                    </p>
+                    <p className="text-sm font-bold text-slate-950 truncate">{t.label}</p>
                     <p className="text-xs text-slate-600 truncate mt-0.5">{t.lastMessage || ''}</p>
                   </button>
                 ))
@@ -557,7 +663,7 @@ export default function AdminPage() {
                         }`}
                       >
                         <p className="text-[11px] font-bold opacity-75 mb-0.5">
-                          {isAdmin ? 'Support' : m.senderName || 'Applicant'}
+                          {isAdmin ? 'Support' : m.senderName || 'Visitor / Applicant'}
                         </p>
                         {m.fileUrl && (
                           <a
@@ -576,41 +682,53 @@ export default function AdminPage() {
                 })}
               </div>
 
-              <form onSubmit={handleAdminChatReply} className="mt-3 flex items-center gap-2">
-                <input
-                  ref={chatFileInputRef}
-                  type="file"
-                  onChange={handleAdminFileUpload}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  disabled={uploadingFile || !selectedThreadKey}
-                  onClick={() => chatFileInputRef.current?.click()}
-                  aria-label="Upload file"
-                  className="p-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 disabled:opacity-50 transition"
-                >
-                  {uploadingFile ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
+              <div className="mt-3 space-y-2">
+                <form onSubmit={handleAdminChatReply} className="flex items-center gap-2">
+                  <input
+                    ref={chatFileInputRef}
+                    type="file"
+                    onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => chatFileInputRef.current?.click()}
+                    aria-label="Choose file"
+                    className="p-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 transition"
+                  >
                     <Paperclip className="w-4 h-4" />
-                  )}
-                </button>
-                <input
-                  type="text"
-                  value={replyText}
-                  onChange={(e) => setReplyText(e.target.value)}
-                  placeholder="Write a reply..."
-                  className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
-                <button
-                  type="submit"
-                  className="px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold inline-flex items-center gap-1.5"
-                >
-                  <Send className="w-4 h-4" />
-                  <span>Send</span>
-                </button>
-              </form>
+                  </button>
+                  <input
+                    type="text"
+                    value={replyText}
+                    onChange={(e) => setReplyText(e.target.value)}
+                    placeholder="Write a reply..."
+                    className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                  <button
+                    type="submit"
+                    className="px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold inline-flex items-center gap-1.5"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>Send</span>
+                  </button>
+                </form>
+
+                {selectedFile && (
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-100 border border-slate-200 text-xs">
+                    <span className="font-semibold truncate">{selectedFile.name}</span>
+                    <button
+                      type="button"
+                      disabled={uploadingFile}
+                      onClick={handleStandardFileUpload}
+                      className="px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-bold inline-flex items-center gap-1 shrink-0"
+                    >
+                      {uploadingFile && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>Upload</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}
