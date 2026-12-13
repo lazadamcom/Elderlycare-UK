@@ -1,7 +1,46 @@
 import { NextResponse } from 'next/server';
 
-function buildStyledEmailHtml({ eventType, fullName, email, role, applicationId, isAdmin }) {
+function buildStyledEmailHtml({
+  eventType,
+  fullName,
+  email,
+  role,
+  applicationId,
+  verificationCode,
+  isAdmin,
+}) {
   const safeName = fullName || 'Applicant';
+
+  if (eventType === 'password_reset_code') {
+    return `
+      <div style="background:#f1f5f9;padding:24px;font-family:Arial,Helvetica,sans-serif;color:#0f172a;">
+        <div style="max-width:580px;margin:0 auto;background:#ffffff;border:1px solid #cbd5e1;border-radius:14px;overflow:hidden;">
+          <div style="background:#172554;color:#ffffff;padding:22px 24px;">
+            <div style="font-size:11px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:#93c5fd;">
+              Elderlycare UK · Applicant Portal Security
+            </div>
+            <h1 style="margin:8px 0 0;font-size:20px;line-height:1.3;font-weight:700;">
+              Password Reset Verification Code
+            </h1>
+          </div>
+          <div style="padding:24px;font-size:14px;line-height:1.65;color:#334155;">
+            <p style="margin:0 0 16px;">
+              Dear ${safeName}, use the 6-digit verification code below to reset your Applicant Portal password for <strong>${email}</strong>:
+            </p>
+            <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:18px;margin:16px 0;text-align:center;">
+              <span style="font-size:28px;font-weight:800;letter-spacing:0.25em;color:#172554;">
+                ${verificationCode || '------'}
+              </span>
+            </div>
+            <p style="margin:16px 0 0;font-size:12px;color:#64748b;">
+              Elderlycare UK · Manchester, United Kingdom · 24/7 Live Support
+            </p>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   const isPortalCreated = eventType === 'portal_created';
 
   const heading = isAdmin
@@ -14,7 +53,7 @@ function buildStyledEmailHtml({ eventType, fullName, email, role, applicationId,
 
   const bodyText = isAdmin
     ? isPortalCreated
-      ? `${safeName} (${email || 'N/A'}) has created their Applicant Portal account and completed their initial portal entry.`
+      ? `${safeName} (${email || 'N/A'}) has created their Applicant Portal account and completed their live check.`
       : `${safeName} (${email || 'N/A'}) has submitted a new job application.`
     : isPortalCreated
       ? `Dear ${safeName}, your live check verification and Applicant Portal setup with Elderlycare UK have been successfully completed. Your portal dashboard is now active for tracking your application review and Certificate of Sponsorship (CoS) updates.`
@@ -51,12 +90,21 @@ function buildStyledEmailHtml({ eventType, fullName, email, role, applicationId,
 export async function POST(req) {
   try {
     const body = await req.json();
-    const { eventType, email, fullName, applicationId, role } = body || {};
+    const {
+      eventType = 'application_submitted',
+      email,
+      recipientEmail,
+      fullName,
+      applicationId,
+      role,
+      verificationCode,
+    } = body || {};
 
+    const targetEmail = (recipientEmail || email || '').trim().toLowerCase();
     const apiKey = process.env.RESEND_API_KEY;
     const adminEmail = process.env.ADMIN_EMAIL || 'breakfilipino@gmail.com';
     const fromAddress =
-      process.env.RESEND_FROM_EMAIL || 'Elderlycare UK <onboarding@resend.dev>';
+      process.env.RESEND_FROM_EMAIL || 'Elderlycare UK <noreply@elderlycareuk.org>';
 
     if (!apiKey) {
       return NextResponse.json(
@@ -65,10 +113,52 @@ export async function POST(req) {
       );
     }
 
-    const isPortalCreated = eventType === 'portal_created';
     const results = {};
 
-    if (email) {
+    // 1. Password Reset 6-Digit Code — Applicant ONLY (never sent to Admin)
+    if (eventType === 'password_reset_code') {
+      if (!targetEmail) {
+        return NextResponse.json(
+          { ok: false, error: 'Applicant email is required for password reset.' },
+          { status: 400 }
+        );
+      }
+
+      const resetRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: fromAddress,
+          to: [targetEmail],
+          subject: 'Elderlycare UK — 6-Digit Password Reset Code',
+          html: buildStyledEmailHtml({
+            eventType: 'password_reset_code',
+            fullName,
+            email: targetEmail,
+            verificationCode,
+            isAdmin: false,
+          }),
+        }),
+      });
+
+      const resetData = await resetRes.json();
+      if (!resetRes.ok) {
+        return NextResponse.json(
+          { ok: false, error: resetData?.message || 'Failed to send reset code email.', details: resetData },
+          { status: resetRes.status }
+        );
+      }
+
+      return NextResponse.json({ ok: true, results: { applicant: resetData } });
+    }
+
+    // 2. Application Submitted OR Portal & Live Check Completed
+    const isPortalCreated = eventType === 'portal_created';
+
+    if (targetEmail) {
       const applicantSubject = isPortalCreated
         ? 'Elderlycare UK — Live Check & Portal Setup Completed'
         : 'Elderlycare UK — Application Received Confirmation';
@@ -81,46 +171,64 @@ export async function POST(req) {
         },
         body: JSON.stringify({
           from: fromAddress,
-          to: [email.trim().toLowerCase()],
+          to: [targetEmail],
           subject: applicantSubject,
           html: buildStyledEmailHtml({
             eventType,
             fullName,
-            email,
+            email: targetEmail,
             role,
             applicationId,
             isAdmin: false,
           }),
         }),
       });
-      results.applicant = await applicantRes.json();
+
+      const applicantData = await applicantRes.json();
+      results.applicant = applicantData;
+
+      if (!applicantRes.ok) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              applicantData?.message ||
+              'Applicant email rejected. Verify RESEND_FROM_EMAIL domain in Resend.',
+            results,
+          },
+          { status: applicantRes.status }
+        );
+      }
     }
 
-    const adminSubject = isPortalCreated
-      ? `Portal & Live Check Completed: ${fullName || email || 'Applicant'}`
-      : `New Job Application: ${fullName || email || 'Applicant'}`;
+    // Admin notification strictly for application_submitted or portal_created
+    if (eventType === 'application_submitted' || eventType === 'portal_created') {
+      const adminSubject = isPortalCreated
+        ? `Portal & Live Check Completed: ${fullName || targetEmail || 'Applicant'}`
+        : `New Job Application: ${fullName || targetEmail || 'Applicant'}`;
 
-    const adminRes = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from: fromAddress,
-        to: [adminEmail],
-        subject: adminSubject,
-        html: buildStyledEmailHtml({
-          eventType,
-          fullName,
-          email,
-          role,
-          applicationId,
-          isAdmin: true,
+      const adminRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: fromAddress,
+          to: [adminEmail],
+          subject: adminSubject,
+          html: buildStyledEmailHtml({
+            eventType,
+            fullName,
+            email: targetEmail,
+            role,
+            applicationId,
+            isAdmin: true,
+          }),
         }),
-      }),
-    });
-    results.admin = await adminRes.json();
+      });
+      results.admin = await adminRes.json();
+    }
 
     return NextResponse.json({ ok: true, results });
   } catch (err) {
