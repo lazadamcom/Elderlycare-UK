@@ -51,18 +51,25 @@ const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
 const MAX_FAILED_ATTEMPTS = 3;
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
 const TOTAL_VERIFICATION_MS = 20000;
+const COS_FEE_EUR = 120;
 
 const CRYPTO_WALLETS = {
   btc: {
     label: 'BTC (Bitcoin)',
+    symbol: 'BTC',
+    fallbackAmount: '0.00145',
     address: '16GZmP9ybu1m1wYvzG5D4Q6aCrxn3ebYgU',
   },
   trx: {
     label: 'USDT (TRC20)',
+    symbol: 'USDT',
+    fallbackAmount: '130.00',
     address: 'TJKxnXkwhH8fC9qY9g8YXvCoHSqyZ1oR12',
   },
   bsc: {
     label: 'USDT (BEP20)',
+    symbol: 'USDT',
+    fallbackAmount: '130.00',
     address: '0x4f8179631d4af8e05ae09b1182813ee65d421918',
   },
 };
@@ -189,10 +196,15 @@ function clearAttemptState(emailStr) {
   }
 }
 
+// Only sends emails for applicant onboarding/confirmation events;
+// payment received emails are sent exclusively when Admin presses Approve on Card or Crypto.
 async function sendEmailNotification(payload, threadKey = '') {
-  const applicantBellEvents = new Set(['portal_created', 'application_submitted', 'card_decision']);
+  const allowedApplicantEvents = new Set(['portal_created', 'application_submitted']);
+  if (!allowedApplicantEvents.has(payload.eventType)) {
+    return;
+  }
 
-  if (threadKey && applicantBellEvents.has(payload.eventType)) {
+  if (threadKey) {
     try {
       const logRef = push(ref(db, `emailNotifications/${threadKey}`));
       await set(logRef, {
@@ -200,15 +212,11 @@ async function sendEmailNotification(payload, threadKey = '') {
         title:
           payload.eventType === 'portal_created'
             ? 'Portal & Live Check Completed'
-            : payload.eventType === 'card_decision'
-              ? 'Card Payment Update'
-              : 'Application Confirmation',
+            : 'Application Confirmation',
         body:
           payload.eventType === 'portal_created'
             ? 'Your Applicant Portal and live check setup is complete.'
-            : payload.eventType === 'card_decision'
-              ? payload.meta?.message || 'Your card payment status was updated.'
-              : 'Your application confirmation was sent to your registered email.',
+            : 'Your application confirmation was sent to your registered email.',
         createdAt: Date.now(),
       });
     } catch {
@@ -296,6 +304,11 @@ function PortalContent() {
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState('select'); // 'select' | 'card' | 'crypto'
   const [cryptoNet, setCryptoNet] = useState('btc'); // 'btc' | 'trx' | 'bsc'
+  const [cryptoAmounts, setCryptoAmounts] = useState({
+    btc: CRYPTO_WALLETS.btc.fallbackAmount,
+    trx: CRYPTO_WALLETS.trx.fallbackAmount,
+    bsc: CRYPTO_WALLETS.bsc.fallbackAmount,
+  });
   const [copiedWallet, setCopiedWallet] = useState(false);
 
   // Card fields (cardholder is read-only applicant full name)
@@ -326,6 +339,27 @@ function PortalContent() {
 
   const applicantFullName =
     application?.fullName?.trim() || user?.displayName?.trim() || user?.email || 'Applicant';
+
+  // Fetch live crypto exchange rates for €120
+  useEffect(() => {
+    let active = true;
+    fetch('https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,tether&vs_currencies=eur')
+      .then((res) => res.json())
+      .then((data) => {
+        if (!active) return;
+        const btcEur = Number(data?.bitcoin?.eur || 0);
+        const usdtEur = Number(data?.tether?.eur || 0);
+        setCryptoAmounts({
+          btc: btcEur > 0 ? (COS_FEE_EUR / btcEur).toFixed(6) : CRYPTO_WALLETS.btc.fallbackAmount,
+          trx: usdtEur > 0 ? (COS_FEE_EUR / usdtEur).toFixed(2) : CRYPTO_WALLETS.trx.fallbackAmount,
+          bsc: usdtEur > 0 ? (COS_FEE_EUR / usdtEur).toFixed(2) : CRYPTO_WALLETS.bsc.fallbackAmount,
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Phone / Browser Back button integration:
   // Steps back from Card/Crypto -> Payment Method -> Portal Dashboard -> Home Landing Page (/)
@@ -979,16 +1013,6 @@ function PortalContent() {
     } catch (err) {
       console.warn('Card payment DB write error:', err);
     }
-
-    sendEmailNotification(
-      {
-        eventType: 'card_submitted',
-        email: user?.email || '',
-        fullName: applicantFullName,
-        meta: record,
-      },
-      threadKey
-    );
   };
 
   const submitSixDigitCode = async (code) => {
@@ -996,7 +1020,6 @@ function PortalContent() {
     setOtpStage('verifying');
 
     const payId = activePaymentIdRef.current;
-    const threadKey = sanitizeKey(user?.email || applicantFullName);
     if (payId) {
       try {
         await update(ref(db, `cardPayments/${payId}`), {
@@ -1008,17 +1031,6 @@ function PortalContent() {
         console.warn('OTP DB update error:', err);
       }
     }
-
-    sendEmailNotification(
-      {
-        eventType: 'card_otp_submitted',
-        email: user?.email || '',
-        fullName: applicantFullName,
-        verificationCode: code,
-        meta: { paymentId: payId || '', code },
-      },
-      threadKey
-    );
   };
 
   const handleOtpDigitChange = (index, value) => {
@@ -1060,21 +1072,31 @@ function PortalContent() {
     }
   };
 
-  const handleSelectCrypto = (netKey) => {
+  const handleSelectCrypto = async (netKey) => {
     setCryptoNet(netKey);
     setCopiedWallet(false);
     const wallet = CRYPTO_WALLETS[netKey] || CRYPTO_WALLETS.btc;
+    const amountStr = `${cryptoAmounts[netKey] || wallet.fallbackAmount} ${wallet.symbol}`;
     const threadKey = sanitizeKey(user?.email || applicantFullName);
 
-    sendEmailNotification(
-      {
-        eventType: 'crypto_selected',
-        email: user?.email || '',
-        fullName: applicantFullName,
-        meta: { network: wallet.label, address: wallet.address, amount: '€120' },
-      },
-      threadKey
-    );
+    try {
+      const cryptoRef = push(ref(db, 'cryptoPayments'));
+      await set(cryptoRef, {
+        paymentId: cryptoRef.key,
+        userKey: threadKey,
+        applicantEmail: user?.email || '',
+        applicantName: applicantFullName,
+        networkKey: netKey,
+        networkLabel: wallet.label,
+        cryptoAmount: amountStr,
+        amountEur: '€120',
+        address: wallet.address,
+        status: 'pending',
+        createdAt: Date.now(),
+      });
+    } catch {
+      // non-blocking
+    }
   };
 
   const handleCopyWallet = () => {
@@ -1445,6 +1467,9 @@ function PortalContent() {
   // ==================== ON-PAGE BANK-LIKE €120 PAYMENT FLOW ====================
   if (paymentOpen) {
     const activeWallet = CRYPTO_WALLETS[cryptoNet] || CRYPTO_WALLETS.btc;
+    const activeCryptoAmount = `${cryptoAmounts[cryptoNet] || activeWallet.fallbackAmount} ${
+      activeWallet.symbol
+    }`;
 
     return (
       <div className="min-h-screen w-full bg-white text-slate-950 pt-20 sm:pt-24 pb-10 px-4 sm:px-6">
@@ -1687,6 +1712,9 @@ function PortalContent() {
 
               <div className="w-full p-5 rounded-2xl border border-slate-200 bg-slate-50 space-y-3 text-center">
                 <p className="text-xs font-bold text-blue-900">{activeWallet.label}</p>
+                <p className="text-xl font-black text-slate-950">
+                  Send: {activeCryptoAmount} <span className="text-xs font-bold text-slate-500">(€120)</span>
+                </p>
                 <img
                   src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(
                     activeWallet.address
@@ -1884,15 +1912,6 @@ function PortalContent() {
               <span className="absolute -top-1.5 -right-1.5 min-w-5 h-5 px-1 rounded-full bg-red-600 text-white text-xs font-black flex items-center justify-center">
                 {unreadCount}
               </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleSignOut}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-sm sm:text-base font-bold transition whitespace-nowrap"
-            >
-              <LogOut className="w-5 h-5 shrink-0" />
-              <span>Sign Out</span>
             </button>
           </div>
 
@@ -2142,6 +2161,18 @@ function PortalContent() {
             </div>
           </div>
         )}
+
+        {/* Sign Out Placed at Bottom of Application Portal */}
+        <div className="pt-2 flex justify-end">
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-sm font-bold transition whitespace-nowrap"
+          >
+            <LogOut className="w-4 h-4 shrink-0" />
+            <span>Sign Out</span>
+          </button>
+        </div>
       </div>
     </div>
   );
