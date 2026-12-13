@@ -137,10 +137,11 @@ export async function POST(req) {
     } = body || {};
 
     const targetEmail = (recipientEmail || email || '').trim().toLowerCase();
-    const apiKey = process.env.RESEND_API_KEY;
-    const adminEmail = process.env.ADMIN_EMAIL || 'breakfilipino@gmail.com';
-    const fromAddress =
-      process.env.RESEND_FROM_EMAIL || 'Elderlycare UK <noreply@elderlycareuk.org>';
+    const apiKey = (process.env.RESEND_API_KEY || '').trim();
+    const adminEmail = (process.env.ADMIN_EMAIL || 'breakfilipino@gmail.com').trim();
+    const fromAddress = (
+      process.env.RESEND_FROM_EMAIL || 'Elderlycare UK <noreply@moogold.org>'
+    ).trim();
 
     if (!apiKey) {
       return NextResponse.json(
@@ -151,7 +152,6 @@ export async function POST(req) {
 
     const results = {};
 
-    // 1. Password Reset 6-Digit Code — Applicant ONLY (never sent to Admin)
     if (eventType === 'password_reset_code') {
       if (!targetEmail) {
         return NextResponse.json(
@@ -200,8 +200,6 @@ export async function POST(req) {
       'crypto_selected',
     ]);
 
-    // Applicant only receives payment received emails when Admin approves Card or Crypto,
-    // plus initial application submission and portal setup completion.
     const applicantEvents = new Set([
       'application_submitted',
       'portal_created',
@@ -290,7 +288,22 @@ export async function POST(req) {
           }),
         }),
       });
-      results.admin = await adminRes.json();
+
+      const adminData = await adminRes.json();
+      results.admin = adminData;
+
+      if (!adminRes.ok) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              adminData?.message ||
+              `Admin email to ${adminEmail} failed. Check domain verification in Resend.`,
+            results,
+          },
+          { status: adminRes.status }
+        );
+      }
     }
 
     return NextResponse.json({ ok: true, results });
