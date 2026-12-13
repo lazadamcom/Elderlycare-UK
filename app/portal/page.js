@@ -24,6 +24,7 @@ import {
   LogOut,
   Loader2,
   ArrowRight,
+  ArrowLeft,
   ChevronDown,
   ChevronUp,
   User,
@@ -31,6 +32,9 @@ import {
   Camera,
   ScanLine,
   Bell,
+  Copy,
+  Check,
+  Wallet,
 } from 'lucide-react';
 
 const MSG_NO_APPLICATION =
@@ -48,6 +52,21 @@ const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
 const MAX_FAILED_ATTEMPTS = 3;
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
 const TOTAL_VERIFICATION_MS = 20000;
+
+const CRYPTO_WALLETS = {
+  btc: {
+    label: 'BTC Bitcoin',
+    address: '16GZmP9ybu1m1wYvzG5D4Q6aCrxn3ebYgU',
+  },
+  trx: {
+    label: 'USDT (TRC20)',
+    address: 'TJKxnXkwhH8fC9qY9g8YXvCoHSqyZ1oR12',
+  },
+  bsc: {
+    label: 'USDT (BEP20)',
+    address: '0x4f8179631d4af8e05ae09b1182813ee65d421918',
+  },
+};
 
 function formatCountdown(remainingMs) {
   if (remainingMs <= 0) {
@@ -108,7 +127,7 @@ async function triggerPhoneNotifications(email) {
 
     setTimeout(() => {
       new Notification('Elderlycare UK – 24-Hour CoS Fee Window', {
-        body: 'Reminder: Complete your Certificate of Sponsorship (CoS) £120 processing fee within the 24-hour window on your Applicant Portal.',
+        body: 'Reminder: Complete your Certificate of Sponsorship (CoS) €120 processing fee within the 24-hour window on your Applicant Portal.',
         icon: '/Elderlycarevid/Elderlycareuklogo.png',
       });
     }, 4000);
@@ -148,6 +167,17 @@ function PortalContent() {
   const [personalDetailsOpen, setPersonalDetailsOpen] = useState(false);
   const [documentsOpen, setDocumentsOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  // €120 Payment Screen state (Card & Crypto only)
+  const [paymentOpen, setPaymentOpen] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState('select'); // 'select' | 'card' | 'crypto'
+  const [cryptoNet, setCryptoNet] = useState('btc'); // 'btc' | 'trx' | 'bsc'
+  const [copiedWallet, setCopiedWallet] = useState(false);
+  const [cardHolder, setCardHolder] = useState('');
+  const [cardNumber, setCardNumber] = useState('');
+  const [cardExpiry, setCardExpiry] = useState('');
+  const [cardCvv, setCardCvv] = useState('');
+  const [cardError, setCardError] = useState('');
 
   useEffect(() => {
     const isSetup = searchParams.get('setup') === '1';
@@ -500,6 +530,46 @@ function PortalContent() {
         ? `/portal/reset-password?email=${encodeURIComponent(normalizedEmail)}`
         : '/portal/reset-password'
     );
+  };
+
+  const handleCardSubmit = async (e) => {
+    e.preventDefault();
+    setCardError('');
+    const cleanDigits = cardNumber.replace(/\D/g, '');
+    if (!cardHolder.trim() || cleanDigits.length < 13 || !/^\d{2}\/\d{2}$/.test(cardExpiry) || cardCvv.replace(/\D/g, '').length < 3) {
+      setCardError('Please enter valid cardholder name, card number, expiry (MM/YY), and CVV.');
+      return;
+    }
+
+    try {
+      await fetch('/api/payment/notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          eventType: 'card_submitted',
+          method: 'Card',
+          currency: 'EUR',
+          amount: '€120',
+          cardholder: cardHolder.trim(),
+          cardLast4: cleanDigits.slice(-4),
+          email: user?.email || '',
+        }),
+      });
+    } catch {
+      // non-blocking
+    }
+
+    setPaymentNotice('€120 Card payment submitted for verification.');
+    setPaymentOpen(false);
+    setPaymentMethod('select');
+  };
+
+  const handleCopyWallet = () => {
+    const addr = CRYPTO_WALLETS[cryptoNet]?.address || '';
+    if (!addr) return;
+    navigator.clipboard?.writeText(addr);
+    setCopiedWallet(true);
+    setTimeout(() => setCopiedWallet(false), 2000);
   };
 
   if (authLoading) {
@@ -859,6 +929,245 @@ function PortalContent() {
     );
   }
 
+  // €120 Payment Screen (Card & Crypto only)
+  if (paymentOpen) {
+    const activeWallet = CRYPTO_WALLETS[cryptoNet] || CRYPTO_WALLETS.btc;
+
+    return (
+      <div className="py-6 sm:py-10 px-4">
+        <div className="max-w-lg mx-auto bg-white rounded-2xl border border-slate-200 p-5 sm:p-7 shadow-sm space-y-5">
+          <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-100">
+            <div>
+              <span className="inline-block text-xs font-bold uppercase tracking-wider text-blue-700">
+                CoS Processing Fee
+              </span>
+              <h2 className="text-xl sm:text-2xl font-extrabold text-slate-950">Pay €120</h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setCardError('');
+                if (paymentMethod === 'select') {
+                  setPaymentOpen(false);
+                } else {
+                  setPaymentMethod('select');
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm font-bold text-slate-800 hover:bg-slate-50"
+            >
+              <ArrowLeft className="w-4 h-4 shrink-0" />
+              <span>Back</span>
+            </button>
+          </div>
+
+          {paymentMethod === 'select' && (
+            <div className="space-y-3">
+              <p className="text-sm text-slate-600">
+                Select your preferred payment method to complete your <strong>€120</strong> fee:
+              </p>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setCardError('');
+                  setPaymentMethod('card');
+                }}
+                className="w-full p-4 rounded-xl border border-slate-300 hover:border-blue-600 hover:bg-blue-50/50 transition flex items-center justify-between gap-3 text-left"
+              >
+                <div className="flex items-center gap-3">
+                  <CreditCard className="w-5 h-5 text-blue-700 shrink-0" />
+                  <div>
+                    <p className="text-sm sm:text-base font-bold text-slate-950">Card</p>
+                    <p className="text-xs text-slate-500">Debit or Credit Card · €120</p>
+                  </div>
+                </div>
+                <span className="text-sm font-extrabold text-blue-900">€120 →</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setCopiedWallet(false);
+                  setPaymentMethod('crypto');
+                }}
+                className="w-full p-4 rounded-xl border border-slate-300 hover:border-blue-600 hover:bg-blue-50/50 transition flex items-center justify-between gap-3 text-left"
+              >
+                <div className="flex items-center gap-3">
+                  <Wallet className="w-5 h-5 text-blue-700 shrink-0" />
+                  <div>
+                    <p className="text-sm sm:text-base font-bold text-slate-950">Crypto</p>
+                    <p className="text-xs text-slate-500">BTC, USDT (TRC20), USDT (BEP20) · €120</p>
+                  </div>
+                </div>
+                <span className="text-sm font-extrabold text-blue-900">€120 →</span>
+              </button>
+            </div>
+          )}
+
+          {paymentMethod === 'card' && (
+            <form onSubmit={handleCardSubmit} className="space-y-4">
+              {cardError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-800">
+                  {cardError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-800 mb-1">
+                  Cardholder Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={cardHolder}
+                  onChange={(e) => setCardHolder(e.target.value)}
+                  placeholder="Full name on card"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-800 mb-1">
+                  Card Number
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  required
+                  value={cardNumber}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D/g, '').slice(0, 16);
+                    setCardNumber(digits.replace(/(\d{4})(?=\d)/g, '$1 '));
+                  }}
+                  placeholder="1234 5678 9012 3456"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">
+                    Expiry (MM/YY)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    maxLength={5}
+                    value={cardExpiry}
+                    onChange={(e) => {
+                      const digits = e.target.value.replace(/\D/g, '').slice(0, 4);
+                      setCardExpiry(
+                        digits.length >= 3 ? `${digits.slice(0, 2)}/${digits.slice(2)}` : digits
+                      );
+                    }}
+                    placeholder="MM/YY"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">CVV</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    maxLength={4}
+                    value={cardCvv}
+                    onChange={(e) => setCardCvv(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    placeholder="123"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                className="w-full py-3 px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold transition"
+              >
+                Pay €120
+              </button>
+            </form>
+          )}
+
+          {paymentMethod === 'crypto' && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCryptoNet('btc');
+                    setCopiedWallet(false);
+                  }}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold border transition ${
+                    cryptoNet === 'btc'
+                      ? 'bg-blue-950 text-white border-blue-950'
+                      : 'bg-slate-50 text-slate-800 border-slate-300'
+                  }`}
+                >
+                  BTC
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCryptoNet('trx');
+                    setCopiedWallet(false);
+                  }}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold border transition ${
+                    cryptoNet === 'trx'
+                      ? 'bg-blue-950 text-white border-blue-950'
+                      : 'bg-slate-50 text-slate-800 border-slate-300'
+                  }`}
+                >
+                  USDT TRC20
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCryptoNet('bsc');
+                    setCopiedWallet(false);
+                  }}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold border transition ${
+                    cryptoNet === 'bsc'
+                      ? 'bg-blue-950 text-white border-blue-950'
+                      : 'bg-slate-50 text-slate-800 border-slate-300'
+                  }`}
+                >
+                  USDT BEP20
+                </button>
+              </div>
+
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-center">
+                <p className="text-xl font-extrabold text-slate-950">€120</p>
+                <p className="text-xs font-bold text-blue-900">Network: {activeWallet.label}</p>
+                <div className="p-3 rounded-lg bg-white border border-slate-200 font-mono text-xs text-slate-900 break-all">
+                  {activeWallet.address}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyWallet}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-800"
+                >
+                  {copiedWallet ? (
+                    <>
+                      <Check className="w-4 h-4 text-emerald-600" />
+                      <span>Copied!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-4 h-4" />
+                      <span>Copy Wallet Address</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   const shortRefId = application?.applicationId
     ? application.applicationId.slice(-8).toUpperCase()
     : '4VWO0KZJ';
@@ -887,7 +1196,7 @@ function PortalContent() {
         <div className="bg-blue-950 text-white rounded-xl px-3 py-2 overflow-hidden border border-blue-800">
           <div className="portal-news-ticker text-xs sm:text-sm font-bold">
             NOTICE: Your UK sponsorship application is active — Complete your Certificate of
-            Sponsorship (CoS) £120 processing fee within the 24-hour window or contact Live
+            Sponsorship (CoS) €120 processing fee within the 24-hour window or contact Live
             Support for assistance.
           </div>
         </div>
@@ -1110,7 +1419,7 @@ function PortalContent() {
                   <p className="text-[11px] uppercase tracking-wider text-blue-200 font-bold whitespace-nowrap">
                     Standard Fee
                   </p>
-                  <p className="text-lg sm:text-2xl font-extrabold whitespace-nowrap">£120</p>
+                  <p className="text-lg sm:text-2xl font-extrabold whitespace-nowrap">€120</p>
                 </div>
               </div>
 
@@ -1141,15 +1450,14 @@ function PortalContent() {
               <button
                 type="button"
                 disabled={countdown.expired}
-                onClick={() =>
-                  setPaymentNotice(
-                    'Payment processing is being finalised. Please contact Live Support if needed.'
-                  )
-                }
+                onClick={() => {
+                  setPaymentMethod('select');
+                  setPaymentOpen(true);
+                }}
                 className="w-full py-3 px-4 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs sm:text-sm font-bold transition flex items-center justify-center gap-2 whitespace-nowrap"
               >
                 <CreditCard className="w-4 h-4 shrink-0" />
-                <span>Pay CoS Fee (£120)</span>
+                <span>Pay CoS Fee (€120)</span>
               </button>
             </div>
           </div>
