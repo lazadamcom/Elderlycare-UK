@@ -1,8 +1,10 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import {
+  Menu,
+  X,
   ArrowRight,
   Award,
   Building2,
@@ -17,8 +19,9 @@ import {
 const CAREGIVER_PHOTOS = Array.from({ length: 18 }, (_, i) => `/Elderlycarevid/Caregiver${i + 1}.jpg`);
 
 export default function HomePage() {
-  // Starts at 02:14:38 (8078 seconds) and increments every second to emulate an ongoing live broadcast
+  const [menuOpen, setMenuOpen] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(2 * 3600 + 14 * 60 + 38);
+  const videoRef = useRef(null);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -27,13 +30,69 @@ export default function HomePage() {
     return () => clearInterval(timer);
   }, []);
 
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    vid.muted = false;
+    vid.volume = 1;
+    vid.play().catch(() => {
+      // Browser autoplay rules may wait for user interaction when unmuted
+    });
+  }, []);
+
   const hours = String(Math.floor(elapsedSeconds / 3600)).padStart(2, '0');
   const minutes = String(Math.floor((elapsedSeconds % 3600) / 60)).padStart(2, '0');
   const seconds = String(elapsedSeconds % 60).padStart(2, '0');
   const broadcastClock = `${hours}:${minutes}:${seconds}`;
 
   return (
-    <div>
+    <div className="min-h-screen flex flex-col">
+      {/* Top Bar with Hamburger Menu */}
+      <header className="sticky top-0 z-30 bg-blue-950/95 backdrop-blur border-b border-blue-800 text-white">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+          <Link href="/" className="font-extrabold text-base sm:text-lg tracking-tight truncate">
+            Elderlycare UK
+          </Link>
+
+          <button
+            type="button"
+            onClick={() => setMenuOpen((prev) => !prev)}
+            aria-label="Toggle Menu"
+            className="p-2 rounded-xl border border-blue-700 bg-blue-900 hover:bg-blue-800 text-white transition"
+          >
+            {menuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+          </button>
+        </div>
+
+        {menuOpen && (
+          <div className="bg-blue-950 border-t border-blue-800 px-4 py-4 space-y-2 shadow-xl">
+            <div className="max-w-7xl mx-auto flex flex-col gap-1.5">
+              <Link
+                href="/"
+                onClick={() => setMenuOpen(false)}
+                className="px-3.5 py-2.5 rounded-xl text-sm font-bold text-white hover:bg-blue-900 transition"
+              >
+                Home
+              </Link>
+              <Link
+                href="/portal"
+                onClick={() => setMenuOpen(false)}
+                className="px-3.5 py-2.5 rounded-xl text-sm font-bold text-white hover:bg-blue-900 transition"
+              >
+                Applicant Portal
+              </Link>
+              <Link
+                href="/apply"
+                onClick={() => setMenuOpen(false)}
+                className="px-3.5 py-2.5 rounded-xl text-sm font-bold bg-blue-600 hover:bg-blue-500 text-white transition"
+              >
+                Apply
+              </Link>
+            </div>
+          </div>
+        )}
+      </header>
+
       {/* Hero Section */}
       <section className="relative bg-gradient-to-br from-blue-950 via-blue-900 to-slate-900 text-white overflow-hidden">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 lg:py-20 grid lg:grid-cols-12 gap-10 items-center">
@@ -128,7 +187,6 @@ export default function HomePage() {
           <div className="grid lg:grid-cols-12 gap-8 items-start">
             <div className="lg:col-span-8">
               <div className="relative rounded-2xl overflow-hidden bg-slate-950 shadow-2xl border border-slate-800">
-                {/* Live Broadcast Overlay Bar */}
                 <div className="absolute top-4 left-4 right-4 z-10 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
                   <div className="flex items-center gap-2 bg-red-600/95 text-white px-3.5 py-1.5 rounded-lg text-sm font-extrabold tracking-wide shadow">
                     <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
@@ -141,10 +199,10 @@ export default function HomePage() {
                 </div>
 
                 <video
+                  ref={videoRef}
                   src="/Elderlycarevid/Elderlycarehomevideo.mp4"
                   controls
                   autoPlay
-                  muted
                   loop
                   playsInline
                   className="w-full aspect-video object-cover"
@@ -302,7 +360,7 @@ export default function HomePage() {
         </div>
       </section>
 
-      {/* Concise Career Callout (Directing to Separate /jobs Page) */}
+      {/* Concise Career Callout */}
       <section className="py-16 bg-blue-950 text-white">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 text-center space-y-6">
           <h2 className="text-3xl sm:text-4xl font-extrabold">
@@ -328,6 +386,21 @@ export default function HomePage() {
           </div>
         </div>
       </section>
+
+      {/* Main Homepage Footer with Elderlycare UK Address */}
+      <footer className="bg-slate-950 text-white border-t border-slate-800 mt-auto">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-sm">
+          <div className="flex items-start gap-2.5 text-slate-200">
+            <MapPin className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
+            <span>
+              <strong className="text-white">Elderlycare UK</strong> · 25 High Street, Manchester, M1 1AA, United Kingdom
+            </span>
+          </div>
+          <p className="text-xs text-slate-400">
+            &copy; {new Date().getFullYear()} Elderlycare UK. All rights reserved.
+          </p>
+        </div>
+      </footer>
     </div>
   );
-    }
+}
