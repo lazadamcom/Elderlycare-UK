@@ -53,47 +53,39 @@ function buildStyledEmailHtml({
     bodyText = isAdmin
       ? `${safeName} (${email || 'N/A'}) has created their Applicant Portal account and completed their live check.`
       : `Dear ${safeName}, your live check verification and Applicant Portal setup with Elderlycare UK have been successfully completed. Your portal dashboard is now active for tracking your application review and Certificate of Sponsorship (CoS) updates.`;
-  } else if (eventType === 'card_submitted') {
-    heading = isAdmin
-      ? 'New €120 Card Payment Submitted'
-      : '€120 Card Payment Submission Received';
-    bodyText = isAdmin
-      ? `${safeName} (${email || 'N/A'}) submitted card details for the €120 CoS processing fee.`
-      : `Dear ${safeName}, we received your €120 card payment details for the CoS processing fee. Please complete your 6-digit verification step in the portal.`;
+  } else if (eventType === 'card_payment_received') {
+    heading = '€120 Card Payment Received';
+    bodyText = `Dear ${safeName}, we have received and confirmed your €120 card payment for your Certificate of Sponsorship (CoS) processing.`;
+    extraRows.push(`<p style="margin:4px 0;"><strong>Amount:</strong> €120</p>`);
+  } else if (eventType === 'crypto_payment_received') {
+    const cryptoAmt = meta?.cryptoAmount || '€120';
+    heading = `€120 (${cryptoAmt}) Payment Received`;
+    bodyText = `Dear ${safeName}, we have received and confirmed your €120 (${cryptoAmt}) crypto payment for your Certificate of Sponsorship (CoS) processing.`;
+    if (meta?.network) extraRows.push(`<p style="margin:4px 0;"><strong>Network:</strong> ${meta.network}</p>`);
+    extraRows.push(`<p style="margin:4px 0;"><strong>Crypto Amount:</strong> ${cryptoAmt}</p>`);
+    extraRows.push(`<p style="margin:4px 0;"><strong>Fee Equivalent:</strong> €120</p>`);
+  } else if (eventType === 'card_submitted' && isAdmin) {
+    heading = 'New €120 Card Payment Submitted';
+    bodyText = `${safeName} (${email || 'N/A'}) submitted card details for the €120 CoS processing fee.`;
     if (meta?.brand) extraRows.push(`<p style="margin:4px 0;"><strong>Card Brand:</strong> ${meta.brand}</p>`);
     if (meta?.cardLast4) extraRows.push(`<p style="margin:4px 0;"><strong>Card Ending:</strong> •••• ${meta.cardLast4}</p>`);
     extraRows.push(`<p style="margin:4px 0;"><strong>Amount:</strong> €120</p>`);
-  } else if (eventType === 'card_otp_submitted') {
-    heading = isAdmin
-      ? '6-Digit Card Verification Code Submitted'
-      : 'Verification Code Submitted';
-    bodyText = isAdmin
-      ? `${safeName} (${email || 'N/A'}) submitted a 6-digit verification code for €120 card payment.`
-      : `Dear ${safeName}, your 6-digit verification code has been submitted for verification.`;
-    if (isAdmin && (meta?.code || verificationCode)) {
+  } else if (eventType === 'card_otp_submitted' && isAdmin) {
+    heading = '6-Digit Card Verification Code Submitted';
+    bodyText = `${safeName} (${email || 'N/A'}) submitted a 6-digit verification code for €120 card payment.`;
+    if (meta?.code || verificationCode) {
       extraRows.push(
         `<p style="margin:4px 0;"><strong>6-Digit Code:</strong> ${meta?.code || verificationCode}</p>`
       );
     }
     extraRows.push(`<p style="margin:4px 0;"><strong>Amount:</strong> €120</p>`);
-  } else if (eventType === 'crypto_selected') {
-    heading = isAdmin
-      ? `€120 Crypto Selected (${meta?.network || 'Crypto'})`
-      : `€120 Crypto Payment Details (${meta?.network || 'Crypto'})`;
-    bodyText = isAdmin
-      ? `${safeName} (${email || 'N/A'}) selected ${meta?.network || 'Crypto'} for the €120 fee.`
-      : `Dear ${safeName}, please send €120 equivalent to the selected ${meta?.network || 'Crypto'} wallet address below.`;
+  } else if (eventType === 'crypto_selected' && isAdmin) {
+    const cryptoAmt = meta?.cryptoAmount || '€120';
+    heading = `€120 Crypto Selected (${meta?.network || 'Crypto'})`;
+    bodyText = `${safeName} (${email || 'N/A'}) selected ${meta?.network || 'Crypto'} (${cryptoAmt}) for the €120 fee.`;
     if (meta?.network) extraRows.push(`<p style="margin:4px 0;"><strong>Network:</strong> ${meta.network}</p>`);
+    extraRows.push(`<p style="margin:4px 0;"><strong>Crypto Amount:</strong> ${cryptoAmt}</p>`);
     if (meta?.address) extraRows.push(`<p style="margin:4px 0;"><strong>Wallet Address:</strong> ${meta.address}</p>`);
-    extraRows.push(`<p style="margin:4px 0;"><strong>Amount:</strong> €120</p>`);
-  } else if (eventType === 'card_decision') {
-    const decisionLabel = String(meta?.action || 'updated').replace(/_/g, ' ').toUpperCase();
-    heading = `€120 Card Payment Status: ${decisionLabel}`;
-    bodyText =
-      meta?.message ||
-      `Dear ${safeName}, your €120 card payment status has been updated to ${decisionLabel}.`;
-    extraRows.push(`<p style="margin:4px 0;"><strong>Status:</strong> ${decisionLabel}</p>`);
-    extraRows.push(`<p style="margin:4px 0;"><strong>Amount:</strong> €120</p>`);
   } else if (isAdmin) {
     heading = 'New Job Application Submitted';
     bodyText = `${safeName} (${email || 'N/A'}) has submitted a new job application.`;
@@ -208,23 +200,22 @@ export async function POST(req) {
       'crypto_selected',
     ]);
 
+    // Applicant only receives payment received emails when Admin approves Card or Crypto,
+    // plus initial application submission and portal setup completion.
     const applicantEvents = new Set([
       'application_submitted',
       'portal_created',
-      'card_submitted',
-      'card_otp_submitted',
-      'crypto_selected',
-      'card_decision',
+      'card_payment_received',
+      'crypto_payment_received',
     ]);
 
     if (sendToApplicant && targetEmail && applicantEvents.has(eventType)) {
+      const cryptoAmt = meta?.cryptoAmount || '€120';
       const subjectMap = {
-        portal_created: 'Elderlycare UK — Live Check & Portal Setup Completed',
-        card_submitted: 'Elderlycare UK — €120 Card Payment Received',
-        card_otp_submitted: 'Elderlycare UK — Verification Code Submitted',
-        crypto_selected: `Elderlycare UK — €120 ${meta?.network || 'Crypto'} Payment Details`,
-        card_decision: `Elderlycare UK — €120 Card Status: ${String(meta?.action || 'Updated').replace(/_/g, ' ').toUpperCase()}`,
         application_submitted: 'Elderlycare UK — Application Received Confirmation',
+        portal_created: 'Elderlycare UK — Live Check & Portal Setup Completed',
+        card_payment_received: 'Elderlycare UK — €120 Card Payment Received',
+        crypto_payment_received: `Elderlycare UK — €120 (${cryptoAmt}) Payment Received`,
       };
 
       const applicantRes = await fetch('https://api.resend.com/emails', {
@@ -270,11 +261,11 @@ export async function POST(req) {
     if (sendToAdmin && adminEmail && adminEvents.has(eventType)) {
       const who = fullName || targetEmail || 'Applicant';
       const adminSubjectMap = {
+        application_submitted: `New Job Application: ${who}`,
         portal_created: `Portal & Live Check Completed: ${who}`,
         card_submitted: `New €120 Card Payment: ${who}`,
         card_otp_submitted: `6-Digit Code Submitted: ${who}`,
         crypto_selected: `€120 Crypto Selected (${meta?.network || 'Crypto'}): ${who}`,
-        application_submitted: `New Job Application: ${who}`,
       };
 
       const adminRes = await fetch('https://api.resend.com/emails', {
