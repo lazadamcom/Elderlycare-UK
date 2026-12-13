@@ -1,7 +1,7 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { MessageCircle, ChevronDown, Send, UserCheck } from 'lucide-react';
+import { useState, useEffect, useRef } from 'react';
+import { MessageCircle, ChevronDown, Send, UserCheck, Paperclip, FileText } from 'lucide-react';
 import { ref, onValue, push, set, update } from 'firebase/database';
 import { auth, db } from '@/lib/firebase';
 
@@ -33,12 +33,29 @@ function resolveThreadId() {
   }
 }
 
+async function uploadChatAttachment(file) {
+  const cloudName = process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME || 'dgj68k69x';
+  const uploadPreset = process.env.NEXT_PUBLIC_CLOUDINARY_UPLOAD_PRESET || 'elderlycare_docs';
+  const fd = new FormData();
+  fd.append('file', file);
+  fd.append('upload_preset', uploadPreset);
+  const res = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/auto/upload`, {
+    method: 'POST',
+    body: fd,
+  });
+  const data = await res.json();
+  return res.ok && data.secure_url ? data.secure_url : '';
+}
+
 export default function LiveSupportWidget() {
   const [open, setOpen] = useState(false);
   const [threadId, setThreadId] = useState('');
   const [assignedAgent, setAssignedAgent] = useState(null);
   const [inputText, setInputText] = useState('');
   const [messages, setMessages] = useState([]);
+  const [uploading, setUploading] = useState(false);
+  const fileInputRef = useRef(null);
+  const bottomRef = useRef(null);
 
   useEffect(() => {
     setThreadId(resolveThreadId());
@@ -57,9 +74,7 @@ export default function LiveSupportWidget() {
       savedAgent = null;
     }
 
-    const chosen =
-      savedAgent || SUPPORT_AGENTS[Math.floor(Math.random() * SUPPORT_AGENTS.length)];
-
+    const chosen = savedAgent || SUPPORT_AGENTS[Math.floor(Math.random() * SUPPORT_AGENTS.length)];
     try {
       localStorage.setItem('ecuk_assigned_support_agent', chosen.id);
     } catch {
@@ -91,41 +106,67 @@ export default function LiveSupportWidget() {
     return () => unsub();
   }, [open, threadId]);
 
+  useEffect(() => {
+    if (open) {
+      bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+    }
+  }, [messages, open]);
+
+  const sendMessageRecord = async ({ text = '', attachmentUrl = '', attachmentName = '' }) => {
+    const activeThread = threadId || resolveThreadId();
+    if (!threadId) setThreadId(activeThread);
+    const activeAgent = assignedAgent || SUPPORT_AGENTS[0];
+    const senderEmail = auth?.currentUser?.email || '';
+
+    await push(ref(db, `chats/${activeThread}/messages`), {
+      sender: senderEmail ? 'applicant' : 'visitor',
+      senderEmail,
+      agentName: activeAgent.name,
+      agentPhoto: activeAgent.photo,
+      text,
+      attachmentUrl,
+      attachmentName,
+      createdAt: Date.now(),
+    });
+
+    await set(ref(db, `supportThreads/${activeThread}`), {
+      threadId: activeThread,
+      category: senderEmail ? 'applicant' : 'visitor',
+      visitorLabel: senderEmail || `Visitor (${activeThread.slice(-6)})`,
+      visitorEmail: senderEmail,
+      agentId: activeAgent.id,
+      agentName: activeAgent.name,
+      agentPhoto: activeAgent.photo,
+      lastMessage: text || `Uploaded: ${attachmentName || 'Attachment'}`,
+      updatedAt: Date.now(),
+    });
+  };
+
   const handleSend = async (e) => {
     e.preventDefault();
     const text = inputText.trim();
     if (!text) return;
-
-    const activeThread = threadId || resolveThreadId();
-    if (!threadId) setThreadId(activeThread);
-
-    const activeAgent = assignedAgent || SUPPORT_AGENTS[0];
-    const senderEmail = auth?.currentUser?.email || '';
     setInputText('');
+    await sendMessageRecord({ text });
+  };
 
+  const handleFileChange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploading(true);
     try {
-      await push(ref(db, `chats/${activeThread}/messages`), {
-        sender: senderEmail ? 'applicant' : 'visitor',
-        senderEmail,
-        agentName: activeAgent.name,
-        agentPhoto: activeAgent.photo,
-        text,
-        createdAt: Date.now(),
-      });
-
-      await set(ref(db, `supportThreads/${activeThread}`), {
-        threadId: activeThread,
-        category: senderEmail ? 'applicant' : 'visitor',
-        visitorLabel: senderEmail || `Visitor (${activeThread.slice(-6)})`,
-        visitorEmail: senderEmail,
-        agentId: activeAgent.id,
-        agentName: activeAgent.name,
-        agentPhoto: activeAgent.photo,
-        lastMessage: text,
-        updatedAt: Date.now(),
-      });
-    } catch {
-      // ignore
+      const url = await uploadChatAttachment(file);
+      if (url) {
+        await sendMessageRecord({
+          text: inputText.trim(),
+          attachmentUrl: url,
+          attachmentName: file.name,
+        });
+        setInputText('');
+      }
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
@@ -178,7 +219,7 @@ export default function LiveSupportWidget() {
             </button>
           </div>
 
-          <div className="p-3.5 space-y-2.5 bg-slate-50 max-h-64 overflow-y-auto">
+          <div className="p-3.5 space-y-2.5 bg-slate-50 max-h-64 overflow-y-auto flex flex-col justify-end">
             {assignedAgent && (
               <div className="flex items-start gap-2">
                 <img
@@ -197,6 +238,23 @@ export default function LiveSupportWidget() {
 
             {messages.map((msg) => {
               const isAgent = msg.sender === 'admin' || msg.sender === 'agent';
+              const body = (
+                <div className="space-y-1.5">
+                  {msg.text && <p>{msg.text}</p>}
+                  {msg.attachmentUrl && (
+                    <a
+                      href={msg.attachmentUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs underline font-semibold break-all"
+                    >
+                      <FileText className="w-3.5 h-3.5 shrink-0" />
+                      <span>{msg.attachmentName || 'Uploaded File'}</span>
+                    </a>
+                  )}
+                </div>
+              );
+
               if (isAgent) {
                 const agent = assignedAgent || SUPPORT_AGENTS[0];
                 return (
@@ -210,7 +268,7 @@ export default function LiveSupportWidget() {
                       <span className="font-bold text-blue-900 block text-xs">
                         {msg.agentName || agent.name}
                       </span>
-                      {msg.text}
+                      {body}
                     </div>
                   </div>
                 );
@@ -218,23 +276,40 @@ export default function LiveSupportWidget() {
               return (
                 <div key={msg.id} className="flex justify-end">
                   <div className="bg-blue-700 text-white rounded-2xl rounded-tr-sm px-3 py-2 text-sm max-w-[82%]">
-                    {msg.text}
+                    {body}
                   </div>
                 </div>
               );
             })}
+            <div ref={bottomRef} />
           </div>
 
           <form
             onSubmit={handleSend}
-            className="p-2.5 bg-white border-t border-slate-200 flex items-center gap-2"
+            className="p-2.5 bg-white border-t border-slate-200 flex items-center gap-1.5"
           >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*,application/pdf"
+              onChange={handleFileChange}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => fileInputRef.current?.click()}
+              aria-label="Upload file"
+              className="p-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 transition shrink-0"
+            >
+              <Paperclip className="w-4 h-4" />
+            </button>
             <input
               type="text"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
               placeholder="Write a message..."
-              className="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
             <button
               type="submit"
