@@ -13,10 +13,20 @@ function ResetPasswordContent() {
   const [enteredCode, setEnteredCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [error, setError] = useState('');
+  const [sending, setSending] = useState(false);
 
   useEffect(() => {
     const qEmail = searchParams.get('email') || '';
-    if (qEmail) setEmail(qEmail);
+    if (qEmail) {
+      setEmail(qEmail.trim().toLowerCase());
+      return;
+    }
+    try {
+      const saved = localStorage.getItem('ecuk_last_portal_email') || '';
+      if (saved) setEmail(saved.trim().toLowerCase());
+    } catch {
+      // ignore
+    }
   }, [searchParams]);
 
   const handleSendCode = async (e) => {
@@ -24,25 +34,35 @@ function ResetPasswordContent() {
     setError('');
     const normalized = email.trim().toLowerCase();
     if (!normalized) {
-      setError('Please enter your registered email address.');
+      setError('Registered email is missing. Return to Sign In and enter your registered email first.');
       return;
     }
+
+    setSending(true);
     const code = String(Math.floor(100000 + Math.random() * 900000));
     setGeneratedCode(code);
-    setStep('code');
 
     try {
-      await fetch('/api/notify', {
+      const res = await fetch('/api/notify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           eventType: 'password_reset_code',
+          recipientEmail: normalized,
           email: normalized,
           verificationCode: code,
         }),
       });
+      if (!res.ok) {
+        setError('Could not send the 6-digit code to your registered email. Please try again.');
+        setSending(false);
+        return;
+      }
+      setStep('code');
     } catch {
-      // non-blocking
+      setError('Network error while sending the 6-digit reset code.');
+    } finally {
+      setSending(false);
     }
   };
 
@@ -88,18 +108,18 @@ function ResetPasswordContent() {
               </label>
               <input
                 type="email"
-                required
+                readOnly
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="Enter registered email"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-base text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                placeholder="No registered email found"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-slate-100 text-base font-semibold text-slate-800 cursor-not-allowed"
               />
             </div>
             <button
               type="submit"
-              className="w-full py-3 px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold transition whitespace-nowrap"
+              disabled={sending || !email}
+              className="w-full py-3 px-4 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-sm font-bold transition whitespace-nowrap"
             >
-              Send Code
+              {sending ? 'Sending...' : 'Send 6-Digit Code'}
             </button>
           </form>
         )}
@@ -107,7 +127,7 @@ function ResetPasswordContent() {
         {step === 'code' && (
           <form onSubmit={handleVerifyAndReset} className="space-y-4">
             <p className="text-sm text-slate-700">
-              A 6-digit verification code was sent to <strong>{email}</strong>.
+              A 6-digit verification code has been sent to <strong>{email}</strong>.
             </p>
             <div>
               <label className="block text-sm font-bold text-slate-900 mb-1">
@@ -147,7 +167,7 @@ function ResetPasswordContent() {
           <div className="space-y-4">
             <div className="flex items-center gap-2 text-emerald-700">
               <CheckCircle2 className="w-5 h-5 shrink-0" />
-              <p className="text-sm font-bold text-slate-950">Verification code confirmed.</p>
+              <p className="text-sm font-bold text-slate-950">Password reset verified.</p>
             </div>
             <Link
               href="/portal"
