@@ -12,6 +12,8 @@ import {
 import { ref, get, onValue, update } from 'firebase/database';
 import { auth, db } from '@/lib/firebase';
 import {
+  Menu,
+  X,
   Eye,
   EyeOff,
   FileText,
@@ -122,6 +124,7 @@ function PortalContent() {
   const searchParams = useSearchParams();
   const [user, setUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [portalMenuOpen, setPortalMenuOpen] = useState(false);
   const [mode, setMode] = useState('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -152,9 +155,13 @@ function PortalContent() {
 
     if (queryEmail) {
       setEmail(queryEmail);
+      try {
+        localStorage.setItem('ecuk_last_portal_email', queryEmail.trim().toLowerCase());
+      } catch {
+        // ignore
+      }
     }
 
-    // Only show setupBanner if account has NOT been created yet
     const checkPendingSetup = async () => {
       const targetEmail = (queryEmail || '').trim().toLowerCase();
       if (!isSetup || !targetEmail) {
@@ -280,7 +287,6 @@ function PortalContent() {
         clearInterval(interval);
         setVerificationStep('completed');
 
-        // Send email after live check & portal creation completes
         if (user?.email) {
           try {
             await fetch('/api/notify', {
@@ -482,6 +488,13 @@ function PortalContent() {
     setAuthError('');
     setAttemptNotice('');
     const normalizedEmail = email.trim().toLowerCase();
+    if (normalizedEmail) {
+      try {
+        localStorage.setItem('ecuk_last_portal_email', normalizedEmail);
+      } catch {
+        // ignore
+      }
+    }
     router.push(
       normalizedEmail
         ? `/portal/reset-password?email=${encodeURIComponent(normalizedEmail)}`
@@ -497,7 +510,7 @@ function PortalContent() {
     );
   }
 
-    if (!user) {
+  if (!user) {
     const activeGuard = getAttemptState(email);
     const isLocked = activeGuard.lockedUntil > nowMs;
 
@@ -548,184 +561,186 @@ function PortalContent() {
         </header>
 
         <div className="py-6 sm:py-10">
-          {/* existing setupBanner + Sign In / Create Account card */}
-
-      
-  if (!user) {
-    const activeGuard = getAttemptState(email);
-    const isLocked = activeGuard.lockedUntil > nowMs;
-
-    return (
-      <div className="py-6 sm:py-10">
-        <div className="max-w-lg mx-auto px-4 sm:px-6">
-          {setupBanner && (
-            <div className="mb-5 p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-950 space-y-1">
-              <p className="text-sm font-extrabold flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>Application Submitted</span>
-              </p>
-              <p className="text-sm text-emerald-800">
-                Create your portal password for <strong className="break-all">{email}</strong>.
-              </p>
-            </div>
-          )}
-
-          <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-7 shadow-sm space-y-5">
-            <h2 className="text-xl sm:text-2xl font-extrabold text-slate-950">
-              {mode === 'register' ? 'Create Account' : 'Sign In'}
-            </h2>
-
-            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100">
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('login');
-                  setAuthError('');
-                  setAttemptNotice('');
-                }}
-                className={`py-2 px-3 rounded-lg text-sm font-bold transition whitespace-nowrap ${
-                  mode === 'login' ? 'bg-white text-blue-900 shadow-xs' : 'text-slate-600'
-                }`}
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('register');
-                  setAuthError('');
-                  setAttemptNotice('');
-                }}
-                className={`py-2 px-3 rounded-lg text-sm font-bold transition whitespace-nowrap ${
-                  mode === 'register' ? 'bg-white text-blue-900 shadow-xs' : 'text-slate-600'
-                }`}
-              >
-                Create Account
-              </button>
-            </div>
-
-            {authError && (
-              <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-sm text-red-800 font-medium space-y-2">
-                <p>{authError}</p>
-                {authError === MSG_NO_APPLICATION && (
-                  <Link
-                    href="/apply"
-                    className="inline-flex items-center gap-1.5 text-blue-800 font-bold underline whitespace-nowrap"
-                  >
-                    <span>Apply Now</span>
-                    <ArrowRight className="w-4 h-4 shrink-0" />
-                  </Link>
-                )}
+          <div className="max-w-lg mx-auto px-4 sm:px-6">
+            {setupBanner && (
+              <div className="mb-5 p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-950 space-y-1">
+                <p className="text-sm font-extrabold flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>Application Submitted</span>
+                </p>
+                <p className="text-sm text-emerald-800">
+                  Create your portal password for <strong className="break-all">{email}</strong>.
+                </p>
               </div>
             )}
 
-            {attemptNotice && (
-              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-950 font-semibold">
-                {attemptNotice}
-              </div>
-            )}
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-7 shadow-sm space-y-5">
+              <h2 className="text-xl sm:text-2xl font-extrabold text-slate-950">
+                {mode === 'register' ? 'Create Account' : 'Sign In'}
+              </h2>
 
-            <form
-              onSubmit={mode === 'register' ? handleRegister : handleLogin}
-              className="space-y-4"
-            >
-              <div>
-                <label className="block text-sm font-bold text-slate-900 mb-1">
-                  Email Address
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  readOnly={setupBanner && Boolean(email)}
-                  placeholder="Enter your application email"
-                  className={`w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-base text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 ${
-                    setupBanner && email ? 'bg-slate-100 font-semibold' : 'bg-white'
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('login');
+                    setAuthError('');
+                    setAttemptNotice('');
+                  }}
+                  className={`py-2 px-3 rounded-lg text-sm font-bold transition whitespace-nowrap ${
+                    mode === 'login' ? 'bg-white text-blue-900 shadow-xs' : 'text-slate-600'
                   }`}
-                />
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('register');
+                    setAuthError('');
+                    setAttemptNotice('');
+                  }}
+                  className={`py-2 px-3 rounded-lg text-sm font-bold transition whitespace-nowrap ${
+                    mode === 'register' ? 'bg-white text-blue-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  Create Account
+                </button>
               </div>
 
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-1">
-                  <label className="block text-sm font-bold text-slate-900">Password</label>
-                  {mode === 'login' && (
-                    <button
-                      type="button"
-                      onClick={handleForgotPassword}
-                      className="text-xs font-bold text-blue-700 hover:text-blue-900 underline shrink-0 whitespace-nowrap"
+              {authError && (
+                <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-sm text-red-800 font-medium space-y-2">
+                  <p>{authError}</p>
+                  {authError === MSG_NO_APPLICATION && (
+                    <Link
+                      href="/apply"
+                      className="inline-flex items-center gap-1.5 text-blue-800 font-bold underline whitespace-nowrap"
                     >
-                      Forgot Password?
-                    </button>
+                      <span>Apply Now</span>
+                      <ArrowRight className="w-4 h-4 shrink-0" />
+                    </Link>
                   )}
                 </div>
-                <div className="relative">
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter password"
-                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-300 text-base text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
+              )}
 
-              {mode === 'register' && (
+              {attemptNotice && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-950 font-semibold">
+                  {attemptNotice}
+                </div>
+              )}
+
+              <form
+                onSubmit={mode === 'register' ? handleRegister : handleLogin}
+                className="space-y-4"
+              >
                 <div>
                   <label className="block text-sm font-bold text-slate-900 mb-1">
-                    Confirm Password
+                    Email Address
                   </label>
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      try {
+                        localStorage.setItem(
+                          'ecuk_last_portal_email',
+                          e.target.value.trim().toLowerCase()
+                        );
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    readOnly={setupBanner && Boolean(email)}
+                    placeholder="Enter your application email"
+                    className={`w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-base text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                      setupBanner && email ? 'bg-slate-100 font-semibold' : 'bg-white'
+                    }`}
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-sm font-bold text-slate-900">Password</label>
+                    {mode === 'login' && (
+                      <button
+                        type="button"
+                        onClick={handleForgotPassword}
+                        className="text-xs font-bold text-blue-700 hover:text-blue-900 underline shrink-0 whitespace-nowrap"
+                      >
+                        Forgot Password?
+                      </button>
+                    )}
+                  </div>
                   <div className="relative">
                     <input
-                      type={showConfirmPassword ? 'text' : 'password'}
+                      type={showPassword ? 'text' : 'password'}
                       required
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="Confirm password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Enter password"
                       className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-300 text-base text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
                     />
                     <button
                       type="button"
-                      onClick={() => setShowConfirmPassword((prev) => !prev)}
-                      aria-label={
-                        showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'
-                      }
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
                       className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800"
                     >
-                      {showConfirmPassword ? (
-                        <EyeOff className="w-4 h-4" />
-                      ) : (
-                        <Eye className="w-4 h-4" />
-                      )}
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
                 </div>
-              )}
 
-              <button
-                type="submit"
-                disabled={authSubmitting || (mode === 'login' && isLocked)}
-                className="w-full py-3 px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold shadow-xs disabled:opacity-60 transition flex items-center justify-center gap-2 whitespace-nowrap"
-              >
-                {authSubmitting && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
-                <span>
-                  {mode === 'register'
-                    ? 'Create Account'
-                    : isLocked
-                      ? 'Locked'
-                      : 'Sign In'}
-                </span>
-              </button>
-            </form>
+                {mode === 'register' && (
+                  <div>
+                    <label className="block text-sm font-bold text-slate-900 mb-1">
+                      Confirm Password
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showConfirmPassword ? 'text' : 'password'}
+                        required
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Confirm password"
+                        className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-slate-300 text-base text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPassword((prev) => !prev)}
+                        aria-label={
+                          showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'
+                        }
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800"
+                      >
+                        {showConfirmPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={authSubmitting || (mode === 'login' && isLocked)}
+                  className="w-full py-3 px-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold shadow-xs disabled:opacity-60 transition flex items-center justify-center gap-2 whitespace-nowrap"
+                >
+                  {authSubmitting && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
+                  <span>
+                    {mode === 'register'
+                      ? 'Create Account'
+                      : isLocked
+                        ? 'Locked'
+                        : 'Sign In'}
+                  </span>
+                </button>
+              </form>
+            </div>
           </div>
         </div>
       </div>
@@ -869,7 +884,6 @@ function PortalContent() {
       `}</style>
 
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 space-y-5">
-        {/* Moving News Ticker — Strictly Inside Applicant Portal */}
         <div className="bg-blue-950 text-white rounded-xl px-3 py-2 overflow-hidden border border-blue-800">
           <div className="portal-news-ticker text-xs sm:text-sm font-bold">
             NOTICE: Your UK sponsorship application is active — Complete your Certificate of
