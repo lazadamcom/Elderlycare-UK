@@ -12,6 +12,9 @@ import {
   CheckCircle2,
   XCircle,
   Send,
+  Paperclip,
+  FileText,
+  Loader2,
 } from 'lucide-react';
 
 const ADMIN_TABS = [
@@ -30,10 +33,11 @@ export default function AdminPage() {
   const [selectedThreadKey, setSelectedThreadKey] = useState('');
   const [threadMessages, setThreadMessages] = useState([]);
   const [replyText, setReplyText] = useState('');
+  const [uploadingFile, setUploadingFile] = useState(false);
   const [busyActionId, setBusyActionId] = useState('');
   const chatBoxRef = useRef(null);
+  const chatFileInputRef = useRef(null);
 
-  // Real-time Card Payments listener (no refresh required)
   useEffect(() => {
     const payRef = ref(db, 'cardPayments');
     const unsub = onValue(payRef, (snap) => {
@@ -46,7 +50,6 @@ export default function AdminPage() {
     return () => unsub();
   }, []);
 
-  // Real-time Applicants listener
   useEffect(() => {
     const appsRef = ref(db, 'applications');
     const unsub = onValue(appsRef, (snap) => {
@@ -57,7 +60,6 @@ export default function AdminPage() {
     return () => unsub();
   }, []);
 
-  // Real-time Chat Threads listener
   useEffect(() => {
     const chatsRef = ref(db, 'supportChats');
     const unsub = onValue(chatsRef, (snap) => {
@@ -66,7 +68,6 @@ export default function AdminPage() {
         .map(([key, thread]) => ({
           threadKey: key,
           ...(thread.meta || {}),
-          messagesCount: Object.keys(thread.messages || {}).length,
         }))
         .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
       setChatThreads(threads);
@@ -77,7 +78,6 @@ export default function AdminPage() {
     return () => unsub();
   }, [selectedThreadKey]);
 
-  // Real-time Messages for selected chat thread + auto-scroll
   useEffect(() => {
     if (!selectedThreadKey) {
       setThreadMessages([]);
@@ -100,7 +100,7 @@ export default function AdminPage() {
     }
   }, [threadMessages, activeTab]);
 
-  const handleAdminCardDecision = async (payment, action, message = '') => {
+  const handleAdminCardDecision = async (payment, action, message) => {
     const id = payment.id || payment.paymentId;
     if (!id) return;
     setBusyActionId(`${id}_${action}`);
@@ -117,13 +117,10 @@ export default function AdminPage() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            to: payment.applicantEmail,
-            subject: `Elderlycare UK – €120 Card Status: ${action.toUpperCase()}`,
-            text:
-              message ||
-              `Hello ${payment.cardholderName || 'Applicant'}, your €120 card payment status is now: ${action}.`,
-            eventType: 'applicant_card_decision',
-            meta: { paymentId: id, action, amount: '€120' },
+            eventType: 'card_decision',
+            email: payment.applicantEmail,
+            fullName: payment.cardholderName || 'Applicant',
+            meta: { paymentId: id, action, message, amount: '€120' },
           }),
         }).catch(() => {});
       }
@@ -132,25 +129,59 @@ export default function AdminPage() {
     }
   };
 
-  const handleAdminChatReply = async (e) => {
-    e.preventDefault();
-    const trimmed = replyText.trim();
-    if (!trimmed || !selectedThreadKey) return;
-
+  const appendChatMessage = async ({ text = '', fileUrl = '', fileName = '' }) => {
+    if (!selectedThreadKey || (!text.trim() && !fileUrl)) return;
     const msgRef = push(ref(db, `supportChats/${selectedThreadKey}/messages`));
     await set(msgRef, {
       sender: 'admin',
       senderName: 'Support',
-      text: trimmed,
+      text: text.trim(),
+      fileUrl,
+      fileName,
       createdAt: Date.now(),
     });
 
     await update(ref(db, `supportChats/${selectedThreadKey}/meta`), {
-      lastMessage: trimmed,
+      lastMessage: text.trim() || fileName || 'Attachment',
       updatedAt: Date.now(),
     });
+  };
 
+  const handleAdminChatReply = async (e) => {
+    e.preventDefault();
+    const trimmed = replyText.trim();
+    if (!trimmed || !selectedThreadKey) return;
     setReplyText('');
+    await appendChatMessage({ text: trimmed });
+  };
+
+  const handleAdminFileUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file || !selectedThreadKey) return;
+    setUploadingFile(true);
+    try {
+      const cloudName = process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME || 'dgj68k69x';
+      const uploadPreset = process.env.NEXT_PUBLIC_CLOUDINARY_UPLOAD_PRESET || 'elderlycare_docs';
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('upload_preset', uploadPreset);
+
+      const res = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/auto/upload`, {
+        method: 'POST',
+        body: fd,
+      });
+      const data = await res.json();
+      if (res.ok && data.secure_url) {
+        await appendChatMessage({
+          text: file.name,
+          fileUrl: data.secure_url,
+          fileName: file.name,
+        });
+      }
+    } finally {
+      setUploadingFile(false);
+      if (chatFileInputRef.current) chatFileInputRef.current.value = '';
+    }
   };
 
   return (
@@ -159,7 +190,7 @@ export default function AdminPage() {
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-xl sm:text-2xl font-extrabold">Admin Console</h1>
-            <p className="text-xs text-blue-200">Live updates active · No refresh needed</p>
+            <p className="text-xs text-blue-200">Live updates active</p>
           </div>
 
           <nav className="flex flex-wrap items-center gap-2">
@@ -187,7 +218,6 @@ export default function AdminPage() {
       </header>
 
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6">
-        {/* OVERVIEW PAGE */}
         {activeTab === 'overview' && (
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white rounded-2xl border border-slate-200 p-5">
@@ -209,7 +239,6 @@ export default function AdminPage() {
           </div>
         )}
 
-        {/* CARD PAGE: Full Card Details, 6-Digit Verification Code & Admin Action Buttons */}
         {activeTab === 'card' && (
           <div className="space-y-4">
             <h2 className="text-xl font-extrabold text-slate-950">Card Payments (€120)</h2>
@@ -254,7 +283,7 @@ export default function AdminPage() {
                       </div>
                       <div>
                         <span className="block text-xs font-bold text-slate-500">
-                          6-Digit Verification
+                          6-Digit Code
                         </span>
                         <span className="font-mono text-base font-black text-blue-800">
                           {item.verificationCode || 'Waiting...'}
@@ -266,7 +295,6 @@ export default function AdminPage() {
                       </div>
                     </div>
 
-                    {/* Working Admin Action Buttons */}
                     <div className="flex flex-wrap gap-2 pt-1">
                       <button
                         type="button"
@@ -275,7 +303,7 @@ export default function AdminPage() {
                           handleAdminCardDecision(
                             item,
                             'approved',
-                            'Your €120 CoS processing fee has been approved.'
+                            'Your €120.00 CoS processing fee payment has been authorized and confirmed.'
                           )
                         }
                         className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold"
@@ -291,7 +319,7 @@ export default function AdminPage() {
                           handleAdminCardDecision(
                             item,
                             'otp_failed',
-                            'Invalid 6-digit verification code. Please enter the correct code.'
+                            'Verification failed: The 6-digit security code entered was invalid. Please enter the code sent by your bank.'
                           )
                         }
                         className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold"
@@ -306,7 +334,7 @@ export default function AdminPage() {
                           handleAdminCardDecision(
                             item,
                             'insufficient_funds',
-                            'Card declined due to insufficient funds. Try another card or Crypto.'
+                            'Declined by card issuer (Code 51): Available balance is insufficient for €120.00. Try another card or Crypto.'
                           )
                         }
                         className="px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-extrabold"
@@ -321,7 +349,7 @@ export default function AdminPage() {
                           handleAdminCardDecision(
                             item,
                             'invalid_card',
-                            'Invalid card details. Please check your card and try again.'
+                            'Declined by card issuer (Code 14): Card number, expiry date, or security code is invalid.'
                           )
                         }
                         className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold"
@@ -336,7 +364,7 @@ export default function AdminPage() {
                           handleAdminCardDecision(
                             item,
                             'declined',
-                            'Transaction declined by bank. Try another card or Crypto.'
+                            'Declined by card issuer (Code 05): Do not honor. Please try another card or pay with Crypto.'
                           )
                         }
                         className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs font-extrabold"
@@ -352,7 +380,6 @@ export default function AdminPage() {
           </div>
         )}
 
-        {/* CRYPTO PAGE */}
         {activeTab === 'crypto' && (
           <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
             <h2 className="text-xl font-extrabold text-slate-950">Crypto Wallets (€120)</h2>
@@ -375,31 +402,90 @@ export default function AdminPage() {
           </div>
         )}
 
-        {/* APPLICANTS PAGE */}
+        {/* Structured Applicant Details + Clickable Uploaded Docs */}
         {activeTab === 'applicants' && (
-          <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+          <div className="space-y-4">
             <h2 className="text-xl font-extrabold text-slate-950">Applicant Details</h2>
-            <div className="divide-y divide-slate-100">
-              {applications.map((app) => (
-                <div key={app.id} className="py-3.5 flex flex-wrap justify-between gap-2 text-sm">
-                  <div>
-                    <p className="font-extrabold text-slate-950">{app.fullName || 'Applicant'}</p>
-                    <p className="text-slate-600">{app.email}</p>
+            {applications.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-600">
+                No applicants found.
+              </div>
+            ) : (
+              <div className="grid gap-4">
+                {applications.map((app) => (
+                  <div
+                    key={app.id}
+                    className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4"
+                  >
+                    <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 text-sm pb-3 border-b border-slate-100">
+                      <div>
+                        <span className="block text-xs font-bold text-slate-500">Full Name</span>
+                        <span className="font-extrabold text-slate-950">{app.fullName || '—'}</span>
+                      </div>
+                      <div>
+                        <span className="block text-xs font-bold text-slate-500">Email</span>
+                        <span className="font-semibold text-slate-800 break-all">
+                          {app.email || '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="block text-xs font-bold text-slate-500">Phone / Country</span>
+                        <span className="font-semibold text-slate-800">
+                          {app.phone || '—'} · {app.nationality || '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="block text-xs font-bold text-slate-500">Role</span>
+                        <span className="font-bold text-blue-900">{app.role || '—'}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      {app.passportUrl && (
+                        <a
+                          href={app.passportUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-bold text-blue-950 transition"
+                        >
+                          <FileText className="w-4 h-4 text-blue-700" />
+                          <span>Passport</span>
+                        </a>
+                      )}
+                      {app.cvUrl && (
+                        <a
+                          href={app.cvUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-bold text-blue-950 transition"
+                        >
+                          <FileText className="w-4 h-4 text-blue-700" />
+                          <span>CV</span>
+                        </a>
+                      )}
+                      {app.qualificationUrl && (
+                        <a
+                          href={app.qualificationUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-bold text-blue-950 transition"
+                        >
+                          <FileText className="w-4 h-4 text-blue-700" />
+                          <span>Certificate</span>
+                        </a>
+                      )}
+                    </div>
                   </div>
-                  <div className="text-right">
-                    <p className="font-bold text-blue-900">{app.role || 'Care Role'}</p>
-                    <p className="text-xs text-slate-500">{app.nationality || ''}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
-        {/* LIVE SUPPORT CHAT PAGE */}
+        {/* Scrollable Admin Live Chat + File Upload */}
         {activeTab === 'chat' && (
           <div className="grid md:grid-cols-12 gap-5 bg-white rounded-2xl border border-slate-200 p-5">
-            <div className="md:col-span-4 space-y-2 border-b md:border-b-0 md:border-r border-slate-200 pb-4 md:pb-0 md:pr-4">
+            <div className="md:col-span-4 space-y-2 border-b md:border-b-0 md:border-r border-slate-200 pb-4 md:pb-0 md:pr-4 max-h-96 overflow-y-auto">
               <h2 className="text-base font-extrabold text-slate-950 mb-2">Conversations</h2>
               {chatThreads.length === 0 ? (
                 <p className="text-xs text-slate-500">No support chats yet.</p>
@@ -425,7 +511,10 @@ export default function AdminPage() {
             </div>
 
             <div className="md:col-span-8 flex flex-col h-96">
-              <div ref={chatBoxRef} className="flex-1 overflow-y-auto p-3 space-y-2.5 bg-slate-50 rounded-xl">
+              <div
+                ref={chatBoxRef}
+                className="flex-1 overflow-y-auto p-3.5 space-y-2.5 bg-slate-50 rounded-xl"
+              >
                 {threadMessages.map((m) => {
                   const isAdmin = m.sender === 'admin';
                   return (
@@ -441,16 +530,45 @@ export default function AdminPage() {
                         }`}
                       >
                         <p className="text-[11px] font-bold opacity-75 mb-0.5">
-                          {isAdmin ? 'Admin' : m.senderName || 'Applicant'}
+                          {isAdmin ? 'Support' : m.senderName || 'Applicant'}
                         </p>
-                        <p>{m.text}</p>
+                        {m.fileUrl && (
+                          <a
+                            href={m.fileUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="underline text-xs font-bold block mb-1"
+                          >
+                            {m.fileName || 'Uploaded File'}
+                          </a>
+                        )}
+                        {m.text && <p className="break-words">{m.text}</p>}
                       </div>
                     </div>
                   );
                 })}
               </div>
 
-              <form onSubmit={handleAdminChatReply} className="mt-3 flex gap-2">
+              <form onSubmit={handleAdminChatReply} className="mt-3 flex items-center gap-2">
+                <input
+                  ref={chatFileInputRef}
+                  type="file"
+                  onChange={handleAdminFileUpload}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={uploadingFile || !selectedThreadKey}
+                  onClick={() => chatFileInputRef.current?.click()}
+                  aria-label="Upload file"
+                  className="p-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 disabled:opacity-50 transition"
+                >
+                  {uploadingFile ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Paperclip className="w-4 h-4" />
+                  )}
+                </button>
                 <input
                   type="text"
                   value={replyText}
