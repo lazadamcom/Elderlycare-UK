@@ -126,10 +126,10 @@ export default function HomePage() {
               </Link>
 
               <Link
-                href="/apply"
+                href="/portal"
                 className="inline-flex items-center justify-center gap-2.5 px-7 py-4 rounded-xl bg-blue-700 hover:bg-blue-600 text-white border border-blue-400/50 text-lg font-bold transition"
               >
-                <span>Start Application</span>
+                <span>Applicant Portal Login</span>
               </Link>
             </div>
 
