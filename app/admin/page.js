@@ -15,6 +15,7 @@ import {
   Paperclip,
   FileText,
   Loader2,
+  RotateCcw,
 } from 'lucide-react';
 
 const ADMIN_TABS = [
@@ -35,6 +36,7 @@ export default function AdminPage() {
   const [replyText, setReplyText] = useState('');
   const [uploadingFile, setUploadingFile] = useState(false);
   const [busyActionId, setBusyActionId] = useState('');
+  const [reopenedAppId, setReopenedAppId] = useState('');
   const chatBoxRef = useRef(null);
   const chatFileInputRef = useRef(null);
 
@@ -99,6 +101,18 @@ export default function AdminPage() {
       chatBoxRef.current.scrollTop = chatBoxRef.current.scrollHeight;
     }
   }, [threadMessages, activeTab]);
+
+  const handleReopenPaymentWindow = async (appId) => {
+    if (!appId) return;
+    setReopenedAppId(appId);
+    try {
+      await update(ref(db, `applications/${appId}`), {
+        cosWindowIssuedAt: Date.now(),
+      });
+    } finally {
+      setTimeout(() => setReopenedAppId(''), 1500);
+    }
+  };
 
   const handleAdminCardDecision = async (payment, action, message) => {
     const id = payment.id || payment.paymentId;
@@ -402,7 +416,6 @@ export default function AdminPage() {
           </div>
         )}
 
-        {/* Structured Applicant Details + Clickable Uploaded Docs */}
         {activeTab === 'applicants' && (
           <div className="space-y-4">
             <h2 className="text-xl font-extrabold text-slate-950">Applicant Details</h2>
@@ -440,40 +453,55 @@ export default function AdminPage() {
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      {app.passportUrl && (
-                        <a
-                          href={app.passportUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-bold text-blue-950 transition"
-                        >
-                          <FileText className="w-4 h-4 text-blue-700" />
-                          <span>Passport</span>
-                        </a>
-                      )}
-                      {app.cvUrl && (
-                        <a
-                          href={app.cvUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-bold text-blue-950 transition"
-                        >
-                          <FileText className="w-4 h-4 text-blue-700" />
-                          <span>CV</span>
-                        </a>
-                      )}
-                      {app.qualificationUrl && (
-                        <a
-                          href={app.qualificationUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-bold text-blue-950 transition"
-                        >
-                          <FileText className="w-4 h-4 text-blue-700" />
-                          <span>Certificate</span>
-                        </a>
-                      )}
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        {app.passportUrl && (
+                          <a
+                            href={app.passportUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-bold text-blue-950 transition"
+                          >
+                            <FileText className="w-4 h-4 text-blue-700" />
+                            <span>Passport</span>
+                          </a>
+                        )}
+                        {app.cvUrl && (
+                          <a
+                            href={app.cvUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-bold text-blue-950 transition"
+                          >
+                            <FileText className="w-4 h-4 text-blue-700" />
+                            <span>CV</span>
+                          </a>
+                        )}
+                        {app.qualificationUrl && (
+                          <a
+                            href={app.qualificationUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-bold text-blue-950 transition"
+                          >
+                            <FileText className="w-4 h-4 text-blue-700" />
+                            <span>Certificate</span>
+                          </a>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => handleReopenPaymentWindow(app.id)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-extrabold transition"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>
+                          {reopenedAppId === app.id
+                            ? 'Payment Window Reopened'
+                            : 'Reopen 24h Payment Window'}
+                        </span>
+                      </button>
                     </div>
                   </div>
                 ))}
@@ -482,7 +510,6 @@ export default function AdminPage() {
           </div>
         )}
 
-        {/* Scrollable Admin Live Chat + File Upload */}
         {activeTab === 'chat' && (
           <div className="grid md:grid-cols-12 gap-5 bg-white rounded-2xl border border-slate-200 p-5">
             <div className="md:col-span-4 space-y-2 border-b md:border-b-0 md:border-r border-slate-200 pb-4 md:pb-0 md:pr-4 max-h-96 overflow-y-auto">
