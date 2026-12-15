@@ -1,15 +1,15 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
-import { ref, onValue, set, push, update } from 'firebase/database';
+import { ref, onValue, set, update } from 'firebase/database';
 import { db } from '@/lib/firebase';
 import {
   Video,
+  VideoOff,
   Mic,
   MicOff,
   PhoneOff,
   Volume2,
-  Send,
   UserCheck,
   Radio,
   CheckCircle2,
@@ -33,7 +33,9 @@ function speakBritish(text, onStart, onEnd) {
   const voices = window.speechSynthesis.getVoices() || [];
   const ukVoice =
     voices.find((v) => /en-GB|en_GB/i.test(v.lang)) ||
-    voices.find((v) => /british|uk|daniel|oliver|arthur|hazel|kate|libby|sonia|ryan/i.test(v.name)) ||
+    voices.find((v) =>
+      /british|uk|daniel|oliver|arthur|hazel|kate|libby|sonia|ryan/i.test(v.name)
+    ) ||
     voices.find((v) => /^en/i.test(v.lang));
 
   if (ukVoice) {
@@ -65,21 +67,24 @@ export default function LiveInterviewRoom({
   const [session, setSession] = useState({
     status: 'waiting', // 'waiting' | 'live' | 'ended'
     interviewerName: 'Clara Bennett',
-    interviewerTitle: 'Senior Recruitment Officer · Elderlycare UK',
-    currentQuestion: '',
-    questionId: '',
-    endedAt: null,
+    interviewerTitle: 'Elderlycare UK · Recruitment Panel',
+    spokenPrompt: '',
+    spokenId: '',
+    interviewerSpeaking: false,
   });
-  const [transcript, setTranscript] = useState([]);
-  const [answerText, setAnswerText] = useState('');
-  const [isSpeaking, setIsSpeaking] = useState(false);
-  const [micActive, setMicActive] = useState(false);
-  const [submittingAnswer, setSubmittingAnswer] = useState(false);
-  const [elapsedSec, setElapsedSec] = useState(0);
 
-  const lastSpokenIdRef = useRef('');
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [isInterviewerSpeaking, setIsInterviewerSpeaking] = useState(false);
+
+  const [camOn, setCamOn] = useState(true);
+  const [micOn, setMicOn] = useState(true);
+  const [mediaError, setMediaError] = useState('');
+  const [liveTranscript, setLiveTranscript] = useState('');
+
+  const localVideoRef = useRef(null);
+  const streamRef = useRef(null);
   const recognitionRef = useRef(null);
-  const bottomRef = useRef(null);
+  const lastSpokenIdRef = useRef('');
 
   useEffect(() => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -88,9 +93,41 @@ export default function LiveInterviewRoom({
         window.speechSynthesis.getVoices();
       };
     }
+
+    let active = true;
+    async function startMedia() {
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return;
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user' },
+          audio: true,
+        });
+        if (!active) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        streamRef.current = stream;
+        if (localVideoRef.current) {
+          localVideoRef.current.srcObject = stream;
+        }
+      } catch {
+        if (active) {
+          setMediaError('Camera/microphone access is off or unavailable.');
+          setCamOn(false);
+          setMicOn(false);
+        }
+      }
+    }
+
+    startMedia();
+
     return () => {
+      active = false;
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
+      }
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
       }
       if (recognitionRef.current) {
         try {
@@ -101,6 +138,71 @@ export default function LiveInterviewRoom({
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (streamRef.current) {
+      streamRef.current.getVideoTracks().forEach((t) => {
+        t.enabled = camOn;
+      });
+    }
+  }, [camOn]);
+
+  useEffect(() => {
+    if (streamRef.current) {
+      streamRef.current.getAudioTracks().forEach((t) => {
+        t.enabled = micOn;
+      });
+    }
+
+    if (typeof window === 'undefined') return;
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) return;
+
+    if (micOn && session.status !== 'ended') {
+      try {
+        const rec = new SpeechRecognition();
+        rec.lang = 'en-GB';
+        rec.interimResults = true;
+        rec.continuous = true;
+        recognitionRef.current = rec;
+
+        rec.onresult = (event) => {
+          let spoken = '';
+          for (let i = 0; i < event.results.length; i++) {
+            spoken += `${event.results[i][0]?.transcript || ''} `;
+          }
+          const clean = spoken.trim();
+          setLiveTranscript(clean);
+          update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
+            speaking: true,
+            transcript: clean,
+            updatedAt: Date.now(),
+          }).catch(() => {});
+        };
+
+        rec.onend = () => {
+          update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
+            speaking: false,
+            updatedAt: Date.now(),
+          }).catch(() => {});
+        };
+
+        rec.start();
+      } catch {
+        // ignore if already started
+      }
+    } else if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+      update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
+        speaking: false,
+        updatedAt: Date.now(),
+      }).catch(() => {});
+    }
+  }, [micOn, session.status, roomKey]);
 
   useEffect(() => {
     set(ref(db, `liveInterviews/${roomKey}/applicantPresence`), {
@@ -128,37 +230,35 @@ export default function LiveInterviewRoom({
       const nextSession = {
         status: val.status || 'waiting',
         interviewerName: val.interviewerName || 'Clara Bennett',
-        interviewerTitle: val.interviewerTitle || 'Senior Recruitment Officer · Elderlycare UK',
-        currentQuestion: val.currentQuestion || '',
-        questionId: val.questionId || '',
-        endedAt: val.endedAt || null,
+        interviewerTitle: val.interviewerTitle || 'Elderlycare UK · Recruitment Panel',
+        spokenPrompt: val.spokenPrompt || '',
+        spokenId: val.spokenId || '',
+        interviewerSpeaking: Boolean(val.interviewerSpeaking),
       };
       setSession(nextSession);
 
       if (
         nextSession.status === 'live' &&
-        nextSession.currentQuestion &&
-        nextSession.questionId &&
-        nextSession.questionId !== lastSpokenIdRef.current
+        nextSession.spokenPrompt &&
+        nextSession.spokenId &&
+        nextSession.spokenId !== lastSpokenIdRef.current
       ) {
-        lastSpokenIdRef.current = nextSession.questionId;
+        lastSpokenIdRef.current = nextSession.spokenId;
         speakBritish(
-          nextSession.currentQuestion,
-          () => setIsSpeaking(true),
-          () => setIsSpeaking(false)
+          nextSession.spokenPrompt,
+          () => setIsInterviewerSpeaking(true),
+          () => setIsInterviewerSpeaking(false)
         );
       }
 
-      if (nextSession.status === 'ended' && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      if (
+        nextSession.status === 'ended' &&
+        typeof window !== 'undefined' &&
+        'speechSynthesis' in window
+      ) {
         window.speechSynthesis.cancel();
-        setIsSpeaking(false);
+        setIsInterviewerSpeaking(false);
       }
-
-      const msgs = val.messages ? Object.entries(val.messages) : [];
-      const sorted = msgs
-        .map(([id, m]) => ({ id, ...m }))
-        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
-      setTranscript(sorted);
     });
 
     return () => unsub();
@@ -172,253 +272,178 @@ export default function LiveInterviewRoom({
     return () => clearInterval(timer);
   }, [session.status]);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [transcript]);
-
-  const toggleMicSpeechToText = () => {
-    if (typeof window === 'undefined') return;
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) return;
-
-    if (micActive) {
-      recognitionRef.current?.stop();
-      setMicActive(false);
-      return;
-    }
-
-    const rec = new SpeechRecognition();
-    rec.lang = 'en-GB';
-    rec.interimResults = true;
-    rec.continuous = false;
-    recognitionRef.current = rec;
-
-    rec.onstart = () => setMicActive(true);
-    rec.onresult = (event) => {
-      let spoken = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        spoken += event.results[i][0]?.transcript || '';
-      }
-      if (spoken.trim()) {
-        setAnswerText((prev) => (prev ? `${prev.trim()} ${spoken.trim()}` : spoken.trim()));
-      }
-    };
-    rec.onerror = () => setMicActive(false);
-    rec.onend = () => setMicActive(false);
-
-    rec.start();
-  };
-
-  const handleSendAnswer = async (e) => {
-    e.preventDefault();
-    const clean = answerText.trim();
-    if (!clean || submittingAnswer || session.status === 'ended') return;
-
-    setSubmittingAnswer(true);
-    try {
-      const msgRef = push(ref(db, `liveInterviews/${roomKey}/messages`));
-      await set(msgRef, {
-        sender: 'applicant',
-        senderName: applicantName || 'Applicant',
-        text: clean,
-        createdAt: Date.now(),
-      });
-      setAnswerText('');
-    } finally {
-      setSubmittingAnswer(false);
-    }
-  };
-
   const mins = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
   const secs = String(elapsedSec % 60).padStart(2, '0');
+  const speakingNow = isInterviewerSpeaking || session.interviewerSpeaking;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/90 flex items-center justify-center p-3 sm:p-5">
-      <div className="w-full max-w-4xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
-        {/* Top Live Header */}
-        <div className="bg-blue-950 text-white px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3 border-b border-blue-800">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-black uppercase ${
-                session.status === 'live'
-                  ? 'bg-red-600 text-white'
-                  : session.status === 'ended'
-                    ? 'bg-slate-700 text-slate-200'
-                    : 'bg-amber-400 text-slate-950'
-              }`}
-            >
-              <Radio className="w-3.5 h-3.5" />
-              <span>
-                {session.status === 'live'
-                  ? `LIVE · ${mins}:${secs}`
-                  : session.status === 'ended'
-                    ? 'ENDED'
-                    : 'STANDBY'}
-              </span>
-            </span>
-            <span className="font-extrabold text-sm sm:text-base truncate">
-              Elderlycare UK Live Interview
-            </span>
-          </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs sm:text-sm font-bold shrink-0"
+    <div className="fixed inset-0 z-50 bg-slate-950 text-white flex flex-col">
+      {/* Top Call Bar */}
+      <div className="px-4 sm:px-6 py-3.5 bg-slate-900/95 border-b border-slate-800 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-black uppercase ${
+              session.status === 'live'
+                ? 'bg-red-600 text-white'
+                : session.status === 'ended'
+                  ? 'bg-slate-700 text-slate-200'
+                  : 'bg-amber-400 text-slate-950'
+            }`}
           >
-            <PhoneOff className="w-4 h-4" />
-            <span>Leave</span>
-          </button>
+            <Radio className="w-3.5 h-3.5" />
+            <span>
+              {session.status === 'live'
+                ? `LIVE · ${mins}:${secs}`
+                : session.status === 'ended'
+                  ? 'ENDED'
+                  : 'CONNECTING'}
+            </span>
+          </span>
+          <span className="font-extrabold text-sm sm:text-base truncate">
+            Elderlycare UK Video Interview
+          </span>
         </div>
 
-        {/* Live Interviewer Stage */}
-        <div className="p-4 sm:p-6 bg-slate-900 text-white grid sm:grid-cols-12 gap-4 items-center">
-          <div className="sm:col-span-5 bg-slate-800 rounded-2xl p-4 border border-slate-700 flex items-center gap-3.5">
-            <div className="w-14 h-14 rounded-2xl bg-blue-900 border border-blue-400/40 flex items-center justify-center shrink-0">
-              <UserCheck className="w-7 h-7 text-blue-200" />
-            </div>
-            <div className="min-w-0">
-              <p className="font-extrabold text-base truncate">{session.interviewerName}</p>
-              <p className="text-xs text-blue-200 truncate">{session.interviewerTitle}</p>
-              <div className="mt-1.5 flex items-center gap-2">
-                <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-blue-950 text-blue-200">
-                  UK Voice (en-GB)
-                </span>
-                {isSpeaking && (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-400">
-                    <Volume2 className="w-3.5 h-3.5 animate-pulse" />
-                    <span>Speaking...</span>
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs sm:text-sm font-bold shrink-0"
+        >
+          Exit Call
+        </button>
+      </div>
 
-          <div className="sm:col-span-7 bg-slate-800/80 rounded-2xl p-4 border border-slate-700 min-h-[104px] flex flex-col justify-between gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-amber-300">
-                {session.status === 'ended'
-                  ? 'Interview Concluded'
-                  : session.currentQuestion
-                    ? 'Current Live Question'
-                    : 'Waiting for Interviewer'}
-              </span>
-              {session.currentQuestion && session.status !== 'ended' && (
+      {/* Main Video Call Stage */}
+      <div className="flex-1 relative bg-gradient-to-b from-slate-900 via-blue-950 to-slate-950 flex flex-col items-center justify-center p-4 overflow-hidden">
+        {session.status === 'ended' ? (
+          <div className="max-w-md w-full bg-slate-900 border border-slate-700 rounded-3xl p-6 text-center space-y-4">
+            <CheckCircle2 className="w-12 h-12 text-emerald-400 mx-auto" />
+            <h2 className="text-xl sm:text-2xl font-extrabold">Interview Completed</h2>
+            <p className="text-sm text-slate-300">
+              Your live video interview with Elderlycare UK has concluded.
+            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-extrabold"
+            >
+              Return to Portal
+            </button>
+          </div>
+        ) : (
+          <>
+            {/* Interviewer Video Tile */}
+            <div className="w-full max-w-3xl aspect-video max-h-[68vh] rounded-3xl bg-slate-900/90 border border-blue-400/25 shadow-2xl relative flex flex-col items-center justify-center p-6 text-center">
+              <div
+                className={`w-24 h-24 sm:w-28 sm:h-28 rounded-full bg-blue-900 border-4 flex items-center justify-center transition ${
+                  speakingNow ? 'border-emerald-400 scale-105' : 'border-blue-400/40'
+                }`}
+              >
+                <UserCheck className="w-12 h-12 text-blue-100" />
+              </div>
+
+              <div className="mt-4 space-y-1">
+                <p className="text-lg sm:text-2xl font-extrabold">{session.interviewerName}</p>
+                <p className="text-xs sm:text-sm text-blue-200">{session.interviewerTitle}</p>
+              </div>
+
+              {speakingNow && (
+                <div className="mt-4 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-xs font-bold">
+                  <Volume2 className="w-4 h-4 animate-pulse" />
+                  <span>Speaking (British English)</span>
+                </div>
+              )}
+
+              {session.spokenPrompt && session.status === 'live' && (
                 <button
                   type="button"
                   onClick={() =>
                     speakBritish(
-                      session.currentQuestion,
-                      () => setIsSpeaking(true),
-                      () => setIsSpeaking(false)
+                      session.spokenPrompt,
+                      () => setIsInterviewerSpeaking(true),
+                      () => setIsInterviewerSpeaking(false)
                     )
                   }
-                  className="inline-flex items-center gap-1 text-xs font-bold text-blue-200 hover:text-white"
+                  className="mt-4 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-blue-100"
                 >
                   <Volume2 className="w-4 h-4" />
-                  <span>Replay UK Voice</span>
+                  <span>Replay Voice</span>
                 </button>
               )}
-            </div>
 
-            <p className="text-sm sm:text-base font-semibold text-white leading-relaxed">
-              {session.status === 'ended'
-                ? 'This live interview session has been ended by your Elderlycare UK interviewer. Thank you for your time.'
-                : session.currentQuestion ||
-                  `Hello ${applicantName || 'Applicant'}, please stay on this screen. Your Elderlycare UK interviewer will begin and ask your questions live.`}
-            </p>
-          </div>
-        </div>
-
-        {/* Live Q&A Feed */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-3 bg-slate-50">
-          {transcript.length === 0 ? (
-            <p className="text-sm text-slate-500 text-center py-4">
-              Live interview questions and your responses will appear here in real time.
-            </p>
-          ) : (
-            transcript.map((item) => {
-              const isInterviewer = item.sender === 'interviewer';
-              return (
-                <div
-                  key={item.id}
-                  className={`flex ${isInterviewer ? 'justify-start' : 'justify-end'}`}
-                >
-                  <div
-                    className={`max-w-[85%] sm:max-w-[75%] rounded-2xl px-4 py-3 text-sm ${
-                      isInterviewer
-                        ? 'bg-blue-950 text-white'
-                        : 'bg-white text-slate-900 border border-slate-200'
-                    }`}
-                  >
-                    <p
-                      className={`text-[11px] font-bold mb-1 ${
-                        isInterviewer ? 'text-blue-200' : 'text-slate-500'
-                      }`}
-                    >
-                      {item.senderName || (isInterviewer ? 'Elderlycare UK Interviewer' : applicantName)}
-                    </p>
-                    <p className="leading-relaxed whitespace-pre-wrap">{item.text}</p>
+              {/* Picture-in-Picture Self Camera (Applicant) */}
+              <div className="absolute bottom-4 right-4 w-28 h-36 sm:w-36 sm:h-44 rounded-2xl bg-slate-800 border-2 border-white/25 overflow-hidden shadow-xl flex items-center justify-center">
+                <video
+                  ref={localVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className={`w-full h-full object-cover ${camOn ? 'block' : 'hidden'}`}
+                />
+                {!camOn && (
+                  <div className="text-center px-2">
+                    <VideoOff className="w-6 h-6 text-slate-400 mx-auto mb-1" />
+                    <span className="text-[11px] font-bold text-slate-300">Camera Off</span>
                   </div>
-                </div>
-              );
-            })
-          )}
-          <div ref={bottomRef} />
-        </div>
-
-        {/* Applicant Real-Time Response Input */}
-        {session.status === 'ended' ? (
-          <div className="p-4 sm:p-5 bg-emerald-50 border-t border-emerald-200 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-emerald-900 font-bold text-sm">
-              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-              <span>Interview ended by Elderlycare UK.</span>
+                )}
+                <span className="absolute bottom-1.5 left-2 px-2 py-0.5 rounded bg-black/60 text-[10px] font-bold">
+                  You
+                </span>
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-xl bg-blue-950 text-white text-sm font-bold"
-            >
-              Back to Portal
-            </button>
-          </div>
-        ) : (
-          <form
-            onSubmit={handleSendAnswer}
-            className="p-3.5 sm:p-4 bg-white border-t border-slate-200 flex items-center gap-2"
-          >
-            <button
-              type="button"
-              onClick={toggleMicSpeechToText}
-              aria-label="Toggle microphone"
-              className={`p-3 rounded-xl border transition shrink-0 ${
-                micActive
-                  ? 'bg-red-600 text-white border-red-600'
-                  : 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300'
-              }`}
-            >
-              {micActive ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}
-            </button>
 
-            <input
-              type="text"
-              value={answerText}
-              onChange={(e) => setAnswerText(e.target.value)}
-              placeholder="Type or speak your live answer..."
-              className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-950 focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
+            {mediaError && (
+              <p className="mt-3 text-xs font-semibold text-amber-300">{mediaError}</p>
+            )}
 
-            <button
-              type="submit"
-              disabled={!answerText.trim() || submittingAnswer}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-sm font-bold shrink-0"
-            >
-              <Send className="w-4 h-4" />
-              <span>Send</span>
-            </button>
-          </form>
+            {micOn && liveTranscript && (
+              <p className="mt-3 max-w-2xl text-center text-xs sm:text-sm text-blue-100 bg-slate-900/80 border border-slate-700 px-4 py-2 rounded-xl">
+                {liveTranscript}
+              </p>
+            )}
+          </>
         )}
       </div>
+
+      {/* Bottom Video Call Controls (Mic, Camera, Hang Up) */}
+      {session.status !== 'ended' && (
+        <div className="px-4 py-4 bg-slate-900 border-t border-slate-800 flex items-center justify-center gap-4">
+          <button
+            type="button"
+            onClick={() => setMicOn((prev) => !prev)}
+            aria-label={micOn ? 'Mute microphone' : 'Unmute microphone'}
+            className={`w-13 h-13 p-3.5 rounded-full border transition flex items-center justify-center ${
+              micOn
+                ? 'bg-slate-800 hover:bg-slate-700 text-white border-slate-600'
+                : 'bg-amber-500 text-slate-950 border-amber-400'
+            }`}
+          >
+            {micOn ? <Mic className="w-6 h-6" /> : <MicOff className="w-6 h-6" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setCamOn((prev) => !prev)}
+            aria-label={camOn ? 'Turn camera off' : 'Turn camera on'}
+            className={`w-13 h-13 p-3.5 rounded-full border transition flex items-center justify-center ${
+              camOn
+                ? 'bg-slate-800 hover:bg-slate-700 text-white border-slate-600'
+                : 'bg-amber-500 text-slate-950 border-amber-400'
+            }`}
+          >
+            {camOn ? <Video className="w-6 h-6" /> : <VideoOff className="w-6 h-6" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="End call"
+            className="w-13 h-13 p-3.5 rounded-full bg-red-600 hover:bg-red-700 text-white transition flex items-center justify-center"
+          >
+            <PhoneOff className="w-6 h-6" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }
