@@ -16,6 +16,11 @@ import {
   FileText,
   Loader2,
   RotateCcw,
+  Video,
+  Mic,
+  MicOff,
+  PhoneOff,
+  Radio,
 } from 'lucide-react';
 
 const ADMIN_TABS = [
@@ -25,6 +30,41 @@ const ADMIN_TABS = [
   { id: 'applicants', label: 'Applicants', icon: Users },
   { id: 'chat', label: 'Chat', icon: MessageSquare },
 ];
+
+function sanitizeInterviewRoomKey(app) {
+  return String(app?.applicationId || app?.email || app?.fullName || 'applicant')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '_');
+}
+
+function speakBritishLine(text, onDone) {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text) {
+    onDone?.();
+    return;
+  }
+  window.speechSynthesis.cancel();
+  const utterance = new SpeechSynthesisUtterance(text);
+  const voices = window.speechSynthesis.getVoices() || [];
+  const ukVoice =
+    voices.find((v) => /en-GB|en_GB/i.test(v.lang)) ||
+    voices.find((v) =>
+      /british|uk|daniel|oliver|arthur|hazel|kate|libby|sonia|ryan/i.test(v.name)
+    ) ||
+    voices.find((v) => /^en/i.test(v.lang));
+
+  if (ukVoice) {
+    utterance.voice = ukVoice;
+    utterance.lang = ukVoice.lang || 'en-GB';
+  } else {
+    utterance.lang = 'en-GB';
+  }
+  utterance.rate = 0.96;
+  utterance.pitch = 1.02;
+  utterance.onend = () => onDone?.();
+  utterance.onerror = () => onDone?.();
+  window.speechSynthesis.speak(utterance);
+}
 
 export default function AdminPage() {
   const [activeTab, setActiveTab] = useState('card');
@@ -39,8 +79,51 @@ export default function AdminPage() {
   const [uploadingFile, setUploadingFile] = useState(false);
   const [busyActionId, setBusyActionId] = useState('');
   const [reopenedAppId, setReopenedAppId] = useState('');
+
+  const [activeInterviewApp, setActiveInterviewApp] = useState(null);
+  const [interviewRoomState, setInterviewRoomState] = useState({
+    status: 'waiting',
+    applicantCall: {},
+  });
+  const [adminMicOn, setAdminMicOn] = useState(false);
+  const [spokenText, setSpokenText] = useState('');
+  const recognitionRef = useRef(null);
+
   const chatBoxRef = useRef(null);
   const chatFileInputRef = useRef(null);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.getVoices();
+      window.speechSynthesis.onvoiceschanged = () => {
+        window.speechSynthesis.getVoices();
+      };
+    }
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!activeInterviewApp) {
+      setInterviewRoomState({ status: 'waiting', applicantCall: {} });
+      return;
+    }
+    const roomKey = sanitizeInterviewRoomKey(activeInterviewApp);
+    const unsub = onValue(ref(db, `liveInterviews/${roomKey}`), (snap) => {
+      setInterviewRoomState(snap.val() || { status: 'waiting', applicantCall: {} });
+    });
+    return () => unsub();
+  }, [activeInterviewApp]);
 
   useEffect(() => {
     const payRef = ref(db, 'cardPayments');
@@ -155,6 +238,119 @@ export default function AdminPage() {
       chatBoxRef.current.scrollTop = chatBoxRef.current.scrollHeight;
     }
   }, [threadMessages, activeTab]);
+
+  const handleOpenApplicantInterview = async (app) => {
+    const roomKey = sanitizeInterviewRoomKey(app);
+    setActiveInterviewApp(app);
+    setSpokenText('');
+    await update(ref(db, `liveInterviews/${roomKey}`), {
+      status: 'live',
+      interviewerName: 'Clara Bennett',
+      interviewerTitle: 'Elderlycare UK · Recruitment Panel',
+      applicantName: app.fullName || '',
+      applicantEmail: app.email || '',
+      startedAt: Date.now(),
+      endedAt: null,
+    });
+  };
+
+  const handleToggleAdminMic = async () => {
+    if (!activeInterviewApp) return;
+    const roomKey = sanitizeInterviewRoomKey(activeInterviewApp);
+    const SpeechRecognition =
+      typeof window !== 'undefined'
+        ? window.SpeechRecognition || window.webkitSpeechRecognition
+        : null;
+
+    if (adminMicOn) {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setAdminMicOn(false);
+      const finalPhrase = spokenText.trim();
+      await update(ref(db, `liveInterviews/${roomKey}`), {
+        interviewerSpeaking: false,
+        ...(finalPhrase
+          ? {
+              spokenPrompt: finalPhrase,
+              spokenId: `s_${Date.now()}`,
+              updatedAt: Date.now(),
+            }
+          : {}),
+      });
+      if (finalPhrase) {
+        speakBritishLine(finalPhrase);
+      }
+      return;
+    }
+
+    setSpokenText('');
+    setAdminMicOn(true);
+    await update(ref(db, `liveInterviews/${roomKey}`), {
+      status: 'live',
+      interviewerSpeaking: true,
+      updatedAt: Date.now(),
+    });
+
+    if (!SpeechRecognition) return;
+    const rec = new SpeechRecognition();
+    rec.lang = 'en-GB';
+    rec.interimResults = true;
+    rec.continuous = true;
+    recognitionRef.current = rec;
+
+    rec.onresult = (event) => {
+      let combined = '';
+      for (let i = 0; i < event.results.length; i++) {
+        combined += `${event.results[i][0]?.transcript || ''} `;
+      }
+      const clean = combined.trim();
+      setSpokenText(clean);
+      if (clean) {
+        update(ref(db, `liveInterviews/${roomKey}`), {
+          spokenPrompt: clean,
+          spokenId: `live_${Date.now()}`,
+          interviewerSpeaking: true,
+        }).catch(() => {});
+      }
+    };
+
+    rec.onerror = () => {
+      setAdminMicOn(false);
+      update(ref(db, `liveInterviews/${roomKey}`), { interviewerSpeaking: false }).catch(
+        () => {}
+      );
+    };
+
+    rec.onend = () => {
+      setAdminMicOn(false);
+      update(ref(db, `liveInterviews/${roomKey}`), { interviewerSpeaking: false }).catch(
+        () => {}
+      );
+    };
+
+    rec.start();
+  };
+
+  const handleEndApplicantInterview = async () => {
+    if (!activeInterviewApp) return;
+    const roomKey = sanitizeInterviewRoomKey(activeInterviewApp);
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // ignore
+    }
+    setAdminMicOn(false);
+    await update(ref(db, `liveInterviews/${roomKey}`), {
+      status: 'ended',
+      interviewerSpeaking: false,
+      endedAt: Date.now(),
+    });
+    setActiveInterviewApp(null);
+    setSpokenText('');
+  };
 
   const handleReopenPaymentWindow = async (appId) => {
     if (!appId) return;
@@ -527,6 +723,62 @@ export default function AdminPage() {
         {activeTab === 'applicants' && (
           <div className="space-y-4">
             <h2 className="text-xl font-extrabold text-slate-950">Applicant Details</h2>
+
+            {activeInterviewApp && (
+              <div className="bg-slate-900 text-white rounded-2xl border border-slate-700 p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Radio className="w-4 h-4 text-red-500 animate-pulse" />
+                    <span className="text-base font-extrabold">
+                      Live Video Interview · {activeInterviewApp.fullName || activeInterviewApp.email}
+                    </span>
+                  </div>
+                  <span className="text-xs font-mono uppercase px-2.5 py-1 rounded bg-slate-800">
+                    {interviewRoomState?.status || 'live'}
+                  </span>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-slate-800 text-xs space-y-1">
+                  <p className="font-bold text-blue-300">Applicant Response:</p>
+                  <p className="text-white text-sm">
+                    {interviewRoomState?.applicantCall?.transcript ||
+                      (interviewRoomState?.applicantCall?.speaking
+                        ? 'Applicant is speaking...'
+                        : 'Waiting for applicant response...')}
+                  </p>
+                </div>
+
+                {spokenText && (
+                  <p className="text-xs text-emerald-300 font-semibold">Speaking: {spokenText}</p>
+                )}
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={handleToggleAdminMic}
+                    aria-label="Microphone"
+                    className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition ${
+                      adminMicOn
+                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                        : 'bg-blue-600 hover:bg-blue-500 text-white'
+                    }`}
+                  >
+                    {adminMicOn ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}
+                    <span>{adminMicOn ? 'Speaking (Tap to Send)' : 'Mic'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleEndApplicantInterview}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs sm:text-sm font-extrabold"
+                  >
+                    <PhoneOff className="w-4 h-4" />
+                    <span>End Interview</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {applications.length === 0 ? (
               <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-600">
                 No applicants found.
@@ -598,18 +850,29 @@ export default function AdminPage() {
                         )}
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => handleReopenPaymentWindow(app.id)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-extrabold transition"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        <span>
-                          {reopenedAppId === app.id
-                            ? 'Payment Window Reopened'
-                            : 'Reopen 24h Payment Window'}
-                        </span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenApplicantInterview(app)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition"
+                        >
+                          <Video className="w-4 h-4" />
+                          <span>Interview</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleReopenPaymentWindow(app.id)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-extrabold transition"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>
+                            {reopenedAppId === app.id
+                              ? 'Payment Window Reopened'
+                              : 'Reopen 24h Payment Window'}
+                          </span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ))}
