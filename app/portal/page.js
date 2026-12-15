@@ -11,6 +11,7 @@ import {
 } from 'firebase/auth';
 import { ref, get, onValue, update, push, set } from 'firebase/database';
 import { auth, db } from '@/lib/firebase';
+import LiveInterviewRoom from '@/components/LiveInterviewRoom';
 import {
   Menu,
   X,
@@ -34,6 +35,7 @@ import {
   Bell,
   Copy,
   Check,
+  Video,
 } from 'lucide-react';
 
 const MSG_NO_APPLICATION =
@@ -294,6 +296,8 @@ function PortalContent() {
   const [personalDetailsOpen, setPersonalDetailsOpen] = useState(false);
   const [documentsOpen, setDocumentsOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const [interviewOpen, setInterviewOpen] = useState(false);
 
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState('select');
@@ -1970,6 +1974,15 @@ function PortalContent() {
           <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
+              onClick={() => setInterviewOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-extrabold transition whitespace-nowrap"
+            >
+              <Video className="w-4 h-4 shrink-0" />
+              <span>Interview</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleToggleBell}
               aria-label="Notifications"
               className="relative inline-flex items-center justify-center w-11 h-11 rounded-xl bg-white/15 hover:bg-white/25 text-white transition"
@@ -2227,6 +2240,16 @@ function PortalContent() {
           </div>
         )}
       </div>
+
+      {interviewOpen && (
+        <LiveInterviewRoom
+          applicantEmail={user.email}
+          applicantName={applicantFullName}
+          role={application?.role || ''}
+          applicationId={application?.applicationId || ''}
+          onClose={() => setInterviewOpen(false)}
+        />
+      )}
     </div>
   );
 }
