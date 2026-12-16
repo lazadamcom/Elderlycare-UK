@@ -143,9 +143,9 @@ export default function LiveInterviewRoom({
   const captureCanvasRef = useRef(null);
   const streamRef = useRef(null);
   const recognitionRef = useRef(null);
-  const latestUtteranceRef = useRef('');
-  const lastSentUtteranceRef = useRef('');
-  const flushTimerRef = useRef(null);
+  const micKeepAliveRef = useRef(false);
+  const sentFinalIndexRef = useRef(0);
+  const lastSpokenPhraseRef = useRef('');
   const seenSpokenIdsRef = useRef(new Set());
   const voiceQueueRef = useRef(null);
 
@@ -155,10 +155,11 @@ export default function LiveInterviewRoom({
     });
   }
 
-  const flushApplicantPhrase = () => {
-    const clean = String(latestUtteranceRef.current || '').trim();
-    if (!clean || clean === lastSentUtteranceRef.current) return;
-    lastSentUtteranceRef.current = clean;
+  const sendApplicantChunk = (phrase) => {
+    const clean = String(phrase || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    if (clean === lastSpokenPhraseRef.current) return;
+    lastSpokenPhraseRef.current = clean;
 
     update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
       speaking: true,
@@ -167,13 +168,6 @@ export default function LiveInterviewRoom({
       spokenId: `app_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       updatedAt: Date.now(),
     }).catch(() => {});
-  };
-
-  const scheduleApplicantFlush = (delayMs = 750) => {
-    if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
-    flushTimerRef.current = setTimeout(() => {
-      flushApplicantPhrase();
-    }, delayMs);
   };
 
   useEffect(() => {
@@ -213,7 +207,7 @@ export default function LiveInterviewRoom({
 
     return () => {
       active = false;
-      if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
+      micKeepAliveRef.current = false;
       voiceQueueRef.current?.stop();
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
@@ -269,6 +263,7 @@ export default function LiveInterviewRoom({
     }
   }, [camOn]);
 
+  // Automatically start live mic recognition when room opens (and whenever micOn is true)
   useEffect(() => {
     if (streamRef.current) {
       streamRef.current.getAudioTracks().forEach((t) => {
@@ -280,11 +275,24 @@ export default function LiveInterviewRoom({
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) return;
 
-    if (micOn && session.status !== 'ended') {
-      latestUtteranceRef.current = '';
-      lastSentUtteranceRef.current = '';
-      const startContinuousRec = () => {
+    const shouldListen = micOn && session.status !== 'ended';
+
+    if (shouldListen) {
+      micKeepAliveRef.current = true;
+
+      const startRec = () => {
+        if (!micKeepAliveRef.current) return;
         try {
+          if (recognitionRef.current) {
+            try {
+              recognitionRef.current.onend = null;
+              recognitionRef.current.stop();
+            } catch {
+              // ignore
+            }
+          }
+
+          sentFinalIndexRef.current = 0;
           const rec = new SpeechRecognition();
           rec.lang = 'en-GB';
           rec.interimResults = true;
@@ -292,33 +300,41 @@ export default function LiveInterviewRoom({
           recognitionRef.current = rec;
 
           rec.onresult = (event) => {
-            let fullTranscript = '';
-            let hasFinal = false;
+            let interimText = '';
+            let newFinalText = '';
 
-            for (let i = 0; i < event.results.length; i++) {
+            for (let i = event.resultIndex; i < event.results.length; i++) {
               const res = event.results[i];
-              fullTranscript += `${res[0]?.transcript || ''} `;
-              if (res.isFinal) hasFinal = true;
+              const chunk = String(res[0]?.transcript || '').trim();
+              if (!chunk) continue;
+
+              if (res.isFinal) {
+                if (i >= sentFinalIndexRef.current) {
+                  sentFinalIndexRef.current = i + 1;
+                  newFinalText += `${chunk} `;
+                }
+              } else {
+                interimText += `${chunk} `;
+              }
             }
 
-            const cleanFull = fullTranscript.trim();
-            if (!cleanFull) return;
+            const display = `${newFinalText} ${interimText}`.replace(/\s+/g, ' ').trim();
+            if (display) {
+              setLiveTranscript(display);
+              update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
+                speaking: true,
+                transcript: display,
+                updatedAt: Date.now(),
+              }).catch(() => {});
+            }
 
-            setLiveTranscript(cleanFull);
-            latestUtteranceRef.current = cleanFull;
-
-            update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
-              speaking: true,
-              transcript: cleanFull,
-              updatedAt: Date.now(),
-            }).catch(() => {});
-
-            scheduleApplicantFlush(hasFinal ? 250 : 800);
+            if (newFinalText.trim()) {
+              sendApplicantChunk(newFinalText);
+            }
           };
 
           rec.onend = () => {
-            flushApplicantPhrase();
-            if (micOn && session.status !== 'ended') {
+            if (micKeepAliveRef.current) {
               try {
                 rec.start();
               } catch {
@@ -333,10 +349,9 @@ export default function LiveInterviewRoom({
         }
       };
 
-      startContinuousRec();
+      startRec();
     } else {
-      if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
-      flushApplicantPhrase();
+      micKeepAliveRef.current = false;
       if (recognitionRef.current) {
         try {
           recognitionRef.current.onend = null;
@@ -350,6 +365,10 @@ export default function LiveInterviewRoom({
         updatedAt: Date.now(),
       }).catch(() => {});
     }
+
+    return () => {
+      micKeepAliveRef.current = false;
+    };
   }, [micOn, session.status, roomKey]);
 
   useEffect(() => {
@@ -385,10 +404,12 @@ export default function LiveInterviewRoom({
       };
       setSession(nextSession);
 
+      // Only play interviewer's spokenPrompt (never applicant's own spokenPrompt)
       if (
         nextSession.status === 'live' &&
         nextSession.spokenPrompt &&
         nextSession.spokenId &&
+        String(nextSession.spokenId).startsWith('adm_') &&
         !seenSpokenIdsRef.current.has(nextSession.spokenId)
       ) {
         seenSpokenIdsRef.current.add(nextSession.spokenId);
