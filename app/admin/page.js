@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { ref, onValue, update, push, set } from 'firebase/database';
 import { db } from '@/lib/firebase';
+import { getRtcConfig } from '@/lib/rtcConfig';
 import {
   CreditCard,
   Wallet,
@@ -30,13 +31,6 @@ const ADMIN_TABS = [
   { id: 'applicants', label: 'Applicants', icon: Users },
   { id: 'chat', label: 'Chat', icon: MessageSquare },
 ];
-
-const RTC_CONFIG = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-  ],
-};
 
 function sanitizeInterviewRoomKey(app) {
   const raw = String(app?.email || app?.applicationId || app?.id || app?.fullName || 'applicant')
@@ -121,10 +115,10 @@ export default function AdminPage() {
       applicantCandidates: null,
     }).catch(() => {});
 
-    const pc = new RTCPeerConnection(RTC_CONFIG);
+    const rtcConfig = await getRtcConfig();
+    const pc = new RTCPeerConnection(rtcConfig);
     adminPcRef.current = pc;
 
-    // Capture admin microphone upfront so the initial SDP offer includes the live audio track
     let micCaptured = false;
     if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
       try {
@@ -283,7 +277,6 @@ export default function AdminPage() {
     return () => unsub();
   }, []);
 
-  // Merge both supportChats and chats so visitor and applicant live chats both appear
   useEffect(() => {
     let supportData = {};
     let legacyData = {};
@@ -404,7 +397,6 @@ export default function AdminPage() {
 
     setMicError('');
     if (!adminStreamRef.current && adminPcRef.current) {
-      // If permission wasn't granted when opening interview, capture mic and renegotiate now
       try {
         const micStream = await navigator.mediaDevices.getUserMedia({
           audio: {
