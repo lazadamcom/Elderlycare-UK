@@ -38,6 +38,14 @@ function sanitizeInterviewRoomKey(app) {
   return raw.replace(/[^a-z0-9]/g, '_');
 }
 
+function normalizePhrase(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s']/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function pickBritishFemaleVoice() {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
   const voices = window.speechSynthesis.getVoices() || [];
@@ -54,67 +62,6 @@ function pickBritishFemaleVoice() {
     voices.find((v) => /^en/i.test(v.lang)) ||
     null
   );
-}
-
-function createVoiceQueue() {
-  const queue = [];
-  let active = false;
-
-  const drain = () => {
-    if (
-      typeof window === 'undefined' ||
-      !('speechSynthesis' in window) ||
-      active ||
-      queue.length === 0
-    ) {
-      return;
-    }
-    const line = queue.shift();
-    if (!line) {
-      drain();
-      return;
-    }
-    active = true;
-    const utterance = new SpeechSynthesisUtterance(line);
-    const ukFemale = pickBritishFemaleVoice();
-    if (ukFemale) {
-      utterance.voice = ukFemale;
-      utterance.lang = ukFemale.lang || 'en-GB';
-    } else {
-      utterance.lang = 'en-GB';
-    }
-    utterance.rate = 0.98;
-    utterance.pitch = 1.08;
-    utterance.onend = () => {
-      active = false;
-      drain();
-    };
-    utterance.onerror = () => {
-      active = false;
-      drain();
-    };
-    window.speechSynthesis.speak(utterance);
-  };
-
-  return {
-    enqueue(text) {
-      const clean = String(text || '').trim();
-      if (!clean) return;
-      queue.push(clean);
-      drain();
-    },
-    clear() {
-      queue.length = 0;
-      active = false;
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        try {
-          window.speechSynthesis.cancel();
-        } catch {
-          // ignore
-        }
-      }
-    },
-  };
 }
 
 export default function AdminPage() {
@@ -138,19 +85,188 @@ export default function AdminPage() {
   });
   const [adminMicOn, setAdminMicOn] = useState(false);
   const [spokenText, setSpokenText] = useState('');
+
+  const activeRoomKeyRef = useRef('');
   const recognitionRef = useRef(null);
   const adminMicKeepAliveRef = useRef(false);
-  const adminSentFinalIndexRef = useRef(0);
-  const lastAdminPhraseRef = useRef('');
+  const isSpeakingOutRef = useRef(false);
+  const ttsQueueRef = useRef([]);
+  const lastAdminNormRef = useRef('');
+  const lastAdminAtRef = useRef(0);
+  const lastHeardNormRef = useRef('');
+  const lastHeardAtRef = useRef(0);
   const seenApplicantSpokenIdsRef = useRef(new Set());
-  const voiceQueueRef = useRef(null);
-
-  if (!voiceQueueRef.current) {
-    voiceQueueRef.current = createVoiceQueue();
-  }
 
   const chatBoxRef = useRef(null);
   const chatFileInputRef = useRef(null);
+
+  const stopAdminRecognition = () => {
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onresult = null;
+        recognitionRef.current.onerror = null;
+        recognitionRef.current.onend = null;
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null;
+    }
+  };
+
+  const sendAdminChunk = (roomKey, phrase) => {
+    const targetKey = roomKey || activeRoomKeyRef.current;
+    if (!targetKey) return;
+    const clean = String(phrase || '').replace(/\s+/g, ' ').trim();
+    const norm = normalizePhrase(clean);
+    if (!clean || !norm) return;
+
+    const now = Date.now();
+    if (norm === lastAdminNormRef.current && now - lastAdminAtRef.current < 3000) {
+      return;
+    }
+    lastAdminNormRef.current = norm;
+    lastAdminAtRef.current = now;
+    setSpokenText(clean);
+
+    const spokenId = `adm_${now}_${Math.random().toString(36).slice(2, 6)}`;
+    update(ref(db, `liveInterviews/${targetKey}`), {
+      status: 'live',
+      spokenPrompt: clean,
+      spokenId,
+      interviewerSpeaking: true,
+      updatedAt: now,
+    }).catch(() => {});
+  };
+
+  const startAdminRecognitionNow = (roomKey) => {
+    if (typeof window === 'undefined') return;
+    const targetKey = roomKey || activeRoomKeyRef.current;
+    if (!targetKey || !adminMicKeepAliveRef.current || isSpeakingOutRef.current) return;
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) return;
+
+    stopAdminRecognition();
+
+    try {
+      const rec = new SpeechRecognition();
+      rec.lang = 'en-GB';
+      rec.interimResults = false;
+      rec.continuous = false;
+      rec.maxAlternatives = 1;
+      recognitionRef.current = rec;
+
+      rec.onresult = (event) => {
+        if (!adminMicKeepAliveRef.current || isSpeakingOutRef.current) return;
+        let finalChunk = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          if (event.results[i]?.isFinal) {
+            finalChunk += `${event.results[i][0]?.transcript || ''} `;
+          }
+        }
+        if (finalChunk.trim()) {
+          sendAdminChunk(targetKey, finalChunk);
+        }
+      };
+
+      rec.onerror = () => {
+        // Handled on end
+      };
+
+      rec.onend = () => {
+        recognitionRef.current = null;
+        if (adminMicKeepAliveRef.current && !isSpeakingOutRef.current) {
+          setTimeout(() => {
+            if (adminMicKeepAliveRef.current && !isSpeakingOutRef.current) {
+              startAdminRecognitionNow(targetKey);
+            }
+          }, 180);
+        }
+      };
+
+      rec.start();
+    } catch {
+      // ignore
+    }
+  };
+
+  const drainApplicantSpeechQueue = () => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      isSpeakingOutRef.current = false;
+      return;
+    }
+    if (isSpeakingOutRef.current || ttsQueueRef.current.length === 0) return;
+
+    const line = ttsQueueRef.current.shift();
+    if (!line) {
+      drainApplicantSpeechQueue();
+      return;
+    }
+
+    isSpeakingOutRef.current = true;
+    stopAdminRecognition();
+
+    const utterance = new SpeechSynthesisUtterance(line);
+    const ukFemale = pickBritishFemaleVoice();
+    if (ukFemale) {
+      utterance.voice = ukFemale;
+      utterance.lang = ukFemale.lang || 'en-GB';
+    } else {
+      utterance.lang = 'en-GB';
+    }
+    utterance.rate = 0.98;
+    utterance.pitch = 1.08;
+
+    const finishLine = () => {
+      if (ttsQueueRef.current.length > 0) {
+        isSpeakingOutRef.current = false;
+        drainApplicantSpeechQueue();
+        return;
+      }
+      isSpeakingOutRef.current = false;
+      if (adminMicKeepAliveRef.current) {
+        setTimeout(() => startAdminRecognitionNow(activeRoomKeyRef.current), 250);
+      }
+    };
+
+    utterance.onend = finishLine;
+    utterance.onerror = finishLine;
+
+    try {
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      finishLine();
+    }
+  };
+
+  const enqueueApplicantSpeech = (text) => {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    const norm = normalizePhrase(clean);
+    if (!clean || !norm) return;
+
+    const now = Date.now();
+    if (norm === lastHeardNormRef.current && now - lastHeardAtRef.current < 3000) {
+      return;
+    }
+    lastHeardNormRef.current = norm;
+    lastHeardAtRef.current = now;
+    ttsQueueRef.current.push(clean);
+    drainApplicantSpeechQueue();
+  };
+
+  const clearSpeechPlayback = () => {
+    ttsQueueRef.current = [];
+    isSpeakingOutRef.current = false;
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
+  };
 
   useEffect(() => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -161,24 +277,20 @@ export default function AdminPage() {
     }
     return () => {
       adminMicKeepAliveRef.current = false;
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.onend = null;
-          recognitionRef.current.stop();
-        } catch {
-          // ignore
-        }
-      }
-      voiceQueueRef.current?.clear();
+      stopAdminRecognition();
+      clearSpeechPlayback();
     };
   }, []);
 
   useEffect(() => {
     if (!activeInterviewApp) {
+      activeRoomKeyRef.current = '';
       setInterviewRoomState({ status: 'waiting', applicantCall: {} });
       return;
     }
     const roomKey = sanitizeInterviewRoomKey(activeInterviewApp);
+    activeRoomKeyRef.current = roomKey;
+
     const unsub = onValue(ref(db, `liveInterviews/${roomKey}`), (snap) => {
       const val = snap.val() || { status: 'waiting', applicantCall: {} };
       setInterviewRoomState(val);
@@ -192,11 +304,11 @@ export default function AdminPage() {
         !seenApplicantSpokenIdsRef.current.has(appCall.spokenId)
       ) {
         seenApplicantSpokenIdsRef.current.add(appCall.spokenId);
-        voiceQueueRef.current?.enqueue(appCall.spokenPrompt);
+        enqueueApplicantSpeech(appCall.spokenPrompt);
       }
 
       if (val?.status === 'ended') {
-        voiceQueueRef.current?.clear();
+        clearSpeechPlayback();
       }
     });
     return () => unsub();
@@ -316,29 +428,15 @@ export default function AdminPage() {
     }
   }, [threadMessages, activeTab]);
 
-  const sendAdminChunk = (roomKey, phrase) => {
-    const clean = String(phrase || '').replace(/\s+/g, ' ').trim();
-    if (!clean) return;
-    if (clean === lastAdminPhraseRef.current) return;
-    lastAdminPhraseRef.current = clean;
-    setSpokenText(clean);
-
-    const spokenId = `adm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    update(ref(db, `liveInterviews/${roomKey}`), {
-      status: 'live',
-      spokenPrompt: clean,
-      spokenId,
-      interviewerSpeaking: true,
-      updatedAt: Date.now(),
-    }).catch(() => {});
-  };
-
   const handleOpenApplicantInterview = async (app) => {
     const roomKey = sanitizeInterviewRoomKey(app);
+    activeRoomKeyRef.current = roomKey;
     setActiveInterviewApp(app);
     setSpokenText('');
-    adminSentFinalIndexRef.current = 0;
-    lastAdminPhraseRef.current = '';
+    lastAdminNormRef.current = '';
+    lastAdminAtRef.current = 0;
+    lastHeardNormRef.current = '';
+    lastHeardAtRef.current = 0;
     seenApplicantSpokenIdsRef.current.clear();
     await update(ref(db, `liveInterviews/${roomKey}`), {
       status: 'live',
@@ -354,18 +452,11 @@ export default function AdminPage() {
   const handleToggleAdminMic = async () => {
     if (!activeInterviewApp) return;
     const roomKey = sanitizeInterviewRoomKey(activeInterviewApp);
-    const SpeechRecognition =
-      typeof window !== 'undefined'
-        ? window.SpeechRecognition || window.webkitSpeechRecognition
-        : null;
+    activeRoomKeyRef.current = roomKey;
 
     if (adminMicOn) {
       adminMicKeepAliveRef.current = false;
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore
-      }
+      stopAdminRecognition();
       setAdminMicOn(false);
       await update(ref(db, `liveInterviews/${roomKey}`), {
         interviewerSpeaking: false,
@@ -374,8 +465,8 @@ export default function AdminPage() {
     }
 
     adminMicKeepAliveRef.current = true;
-    adminSentFinalIndexRef.current = 0;
-    lastAdminPhraseRef.current = '';
+    lastAdminNormRef.current = '';
+    lastAdminAtRef.current = 0;
     setSpokenText('');
     setAdminMicOn(true);
     await update(ref(db, `liveInterviews/${roomKey}`), {
@@ -384,100 +475,26 @@ export default function AdminPage() {
       updatedAt: Date.now(),
     });
 
-    if (!SpeechRecognition) return;
-
-    const startContinuousListener = () => {
-      if (!adminMicKeepAliveRef.current) return;
-      try {
-        adminSentFinalIndexRef.current = 0;
-        const rec = new SpeechRecognition();
-        rec.lang = 'en-GB';
-        rec.interimResults = true;
-        rec.continuous = true;
-        recognitionRef.current = rec;
-
-        rec.onresult = (event) => {
-          let interimText = '';
-          let newFinalText = '';
-
-          for (let i = event.resultIndex; i < event.results.length; i++) {
-            const res = event.results[i];
-            const chunk = String(res[0]?.transcript || '').trim();
-            if (!chunk) continue;
-
-            if (res.isFinal) {
-              if (i >= adminSentFinalIndexRef.current) {
-                adminSentFinalIndexRef.current = i + 1;
-                newFinalText += `${chunk} `;
-              }
-            } else {
-              interimText += `${chunk} `;
-            }
-          }
-
-          const display = `${newFinalText} ${interimText}`.replace(/\s+/g, ' ').trim();
-          if (display) {
-            setSpokenText(display);
-          }
-
-          if (newFinalText.trim()) {
-            sendAdminChunk(roomKey, newFinalText);
-          }
-        };
-
-        rec.onerror = () => {
-          if (!adminMicKeepAliveRef.current) {
-            setAdminMicOn(false);
-            update(ref(db, `liveInterviews/${roomKey}`), { interviewerSpeaking: false }).catch(
-              () => {}
-            );
-          }
-        };
-
-        rec.onend = () => {
-          if (adminMicKeepAliveRef.current) {
-            try {
-              rec.start();
-            } catch {
-              // ignore
-            }
-          } else {
-            setAdminMicOn(false);
-            update(ref(db, `liveInterviews/${roomKey}`), { interviewerSpeaking: false }).catch(
-              () => {}
-            );
-          }
-        };
-
-        rec.start();
-      } catch {
-        // ignore
-      }
-    };
-
-    startContinuousListener();
+    startAdminRecognitionNow(roomKey);
   };
 
   const handleEndApplicantInterview = async () => {
     if (!activeInterviewApp) return;
     const roomKey = sanitizeInterviewRoomKey(activeInterviewApp);
     adminMicKeepAliveRef.current = false;
-    try {
-      recognitionRef.current?.stop();
-    } catch {
-      // ignore
-    }
-    voiceQueueRef.current?.clear();
+    stopAdminRecognition();
+    clearSpeechPlayback();
     setAdminMicOn(false);
     await update(ref(db, `liveInterviews/${roomKey}`), {
       status: 'ended',
       interviewerSpeaking: false,
       endedAt: Date.now(),
     });
+    activeRoomKeyRef.current = '';
     setActiveInterviewApp(null);
     setSpokenText('');
-    adminSentFinalIndexRef.current = 0;
-    lastAdminPhraseRef.current = '';
+    lastAdminNormRef.current = '';
+    lastAdminAtRef.current = 0;
   };
 
   const handleReopenPaymentWindow = async (appId) => {
