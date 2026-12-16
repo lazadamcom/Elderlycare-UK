@@ -56,18 +56,18 @@ function normalizePhrase(text) {
 function pickBritishFemaleVoice() {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
   const voices = window.speechSynthesis.getVoices() || [];
-  const ukVoices = voices.filter((v) => /en-GB|en_GB/i.test(v.lang));
+  if (!voices.length) return null;
+
+  const ukVoices = voices.filter((v) => /en[-_]GB/i.test(v.lang));
   const femaleHints =
     /female|woman|libby|sonia|hazel|kate|serena|martha|victoria|fiona|emily|charlotte|chloe/i;
-  const maleHints = /\bdaniel\b|\boliver\b|\barthur\b|\bryan\b|\bgeorge\b|\bthomas\b|\bmale\b/i;
 
   return (
     ukVoices.find((v) => femaleHints.test(v.name)) ||
-    ukVoices.find((v) => !maleHints.test(v.name)) ||
     ukVoices[0] ||
-    voices.find((v) => femaleHints.test(v.name)) ||
+    voices.find((v) => /^en[-_]/i.test(v.lang) && femaleHints.test(v.name)) ||
     voices.find((v) => /^en/i.test(v.lang)) ||
-    null
+    voices[0]
   );
 }
 
@@ -173,6 +173,8 @@ export default function AdminPage() {
       const [incomingStream] = event.streams || [];
       if (remoteApplicantAudioRef.current && incomingStream) {
         remoteApplicantAudioRef.current.srcObject = incomingStream;
+        remoteApplicantAudioRef.current.muted = false;
+        remoteApplicantAudioRef.current.volume = 1;
         remoteApplicantAudioRef.current.play().catch(() => {});
       }
     };
@@ -237,7 +239,7 @@ export default function AdminPage() {
   const startAdminRecognitionNow = (roomKey) => {
     if (typeof window === 'undefined') return;
     const targetKey = roomKey || activeRoomKeyRef.current;
-    if (!targetKey || !adminMicKeepAliveRef.current || isSpeakingOutRef.current) return;
+    if (!targetKey || !adminMicKeepAliveRef.current) return;
 
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) return;
@@ -253,7 +255,7 @@ export default function AdminPage() {
       recognitionRef.current = rec;
 
       rec.onresult = (event) => {
-        if (!adminMicKeepAliveRef.current || isSpeakingOutRef.current) return;
+        if (!adminMicKeepAliveRef.current) return;
         let finalChunk = '';
         for (let i = event.resultIndex; i < event.results.length; i++) {
           if (event.results[i]?.isFinal) {
@@ -271,9 +273,9 @@ export default function AdminPage() {
 
       rec.onend = () => {
         recognitionRef.current = null;
-        if (adminMicKeepAliveRef.current && !isSpeakingOutRef.current) {
+        if (adminMicKeepAliveRef.current) {
           setTimeout(() => {
-            if (adminMicKeepAliveRef.current && !isSpeakingOutRef.current) {
+            if (adminMicKeepAliveRef.current) {
               startAdminRecognitionNow(targetKey);
             }
           }, 180);
@@ -300,7 +302,6 @@ export default function AdminPage() {
     }
 
     isSpeakingOutRef.current = true;
-    stopAdminRecognition();
 
     const utterance = new SpeechSynthesisUtterance(line);
     const ukFemale = pickBritishFemaleVoice();
@@ -320,15 +321,15 @@ export default function AdminPage() {
         return;
       }
       isSpeakingOutRef.current = false;
-      if (adminMicKeepAliveRef.current) {
-        setTimeout(() => startAdminRecognitionNow(activeRoomKeyRef.current), 250);
-      }
     };
 
     utterance.onend = finishLine;
     utterance.onerror = finishLine;
 
     try {
+      if (window.speechSynthesis.paused) {
+        window.speechSynthesis.resume();
+      }
       window.speechSynthesis.speak(utterance);
     } catch {
       finishLine();
@@ -608,6 +609,16 @@ export default function AdminPage() {
     lastAdminAtRef.current = 0;
     setSpokenText('');
     setAdminMicOn(true);
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.getVoices();
+      if (window.speechSynthesis.paused) {
+        try {
+          window.speechSynthesis.resume();
+        } catch {
+          // ignore
+        }
+      }
+    }
     await update(ref(db, `liveInterviews/${roomKey}`), {
       status: 'live',
       interviewerSpeaking: true,
@@ -805,7 +816,7 @@ export default function AdminPage() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-950">
-      <audio ref={remoteApplicantAudioRef} autoPlay playsInline className="hidden" />
+      <audio ref={remoteApplicantAudioRef} autoPlay playsInline muted={false} className="hidden" />
 
       <header className="bg-blue-950 text-white border-b border-blue-800">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
