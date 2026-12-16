@@ -32,18 +32,18 @@ function getRoomKey({ applicantEmail, applicationId, applicantName }) {
 function pickBritishFemaleVoice() {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
   const voices = window.speechSynthesis.getVoices() || [];
-  const ukVoices = voices.filter((v) => /en-GB|en_GB/i.test(v.lang));
+  if (!voices.length) return null;
+
+  const ukVoices = voices.filter((v) => /en[-_]GB/i.test(v.lang));
   const femaleHints =
     /female|woman|libby|sonia|hazel|kate|serena|martha|victoria|fiona|emily|charlotte|chloe/i;
-  const maleHints = /\bdaniel\b|\boliver\b|\barthur\b|\bryan\b|\bgeorge\b|\bthomas\b|\bmale\b/i;
 
   return (
     ukVoices.find((v) => femaleHints.test(v.name)) ||
-    ukVoices.find((v) => !maleHints.test(v.name)) ||
     ukVoices[0] ||
-    voices.find((v) => femaleHints.test(v.name)) ||
+    voices.find((v) => /^en[-_]/i.test(v.lang) && femaleHints.test(v.name)) ||
     voices.find((v) => /^en/i.test(v.lang)) ||
-    null
+    voices[0]
   );
 }
 
@@ -81,11 +81,25 @@ export default function LiveInterviewRoom({
   const speakingOutRef = useRef(false);
 
   const unlockAudioOutput = () => {
-    if (remoteAudioRef.current?.srcObject) {
-      remoteAudioRef.current.play().catch(() => {});
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.muted = false;
+      remoteAudioRef.current.volume = 1;
+      if (remoteAudioRef.current.srcObject) {
+        remoteAudioRef.current.play().catch(() => {});
+      }
     }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.getVoices();
+      if (window.speechSynthesis.paused) {
+        try {
+          window.speechSynthesis.resume();
+        } catch {
+          // ignore
+        }
+      }
+      if (!speakingOutRef.current && speechQueueRef.current.length > 0) {
+        drainSpeechQueue();
+      }
     }
   };
 
@@ -123,6 +137,9 @@ export default function LiveInterviewRoom({
     utterance.onerror = done;
 
     try {
+      if (window.speechSynthesis.paused) {
+        window.speechSynthesis.resume();
+      }
       window.speechSynthesis.speak(utterance);
     } catch {
       done();
@@ -168,6 +185,8 @@ export default function LiveInterviewRoom({
       const [remoteStream] = event.streams || [];
       if (remoteAudioRef.current && remoteStream) {
         remoteAudioRef.current.srcObject = remoteStream;
+        remoteAudioRef.current.muted = false;
+        remoteAudioRef.current.volume = 1;
         remoteAudioRef.current.play().catch(() => {});
       }
     };
@@ -441,7 +460,7 @@ export default function LiveInterviewRoom({
       onClick={unlockAudioOutput}
       className="fixed inset-0 z-50 bg-slate-950 text-white flex flex-col"
     >
-      <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
+      <audio ref={remoteAudioRef} autoPlay playsInline muted={false} className="hidden" />
 
       <div className="px-4 sm:px-6 py-3.5 bg-slate-900/95 border-b border-slate-800 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
