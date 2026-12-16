@@ -22,6 +22,14 @@ function getRoomKey({ applicantEmail, applicationId, applicantName }) {
   return raw.replace(/[^a-z0-9]/g, '_');
 }
 
+function normalizePhrase(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s']/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function pickBritishFemaleVoice() {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
   const voices = window.speechSynthesis.getVoices() || [];
@@ -38,78 +46,6 @@ function pickBritishFemaleVoice() {
     voices.find((v) => /^en/i.test(v.lang)) ||
     null
   );
-}
-
-function createBritishFemaleQueue(onSpeakingChange) {
-  const queue = [];
-  let isPlaying = false;
-
-  const drain = () => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      isPlaying = false;
-      onSpeakingChange?.(false);
-      return;
-    }
-    if (isPlaying || queue.length === 0) return;
-
-    const nextText = queue.shift();
-    if (!nextText) {
-      drain();
-      return;
-    }
-
-    isPlaying = true;
-    onSpeakingChange?.(true);
-
-    const utterance = new SpeechSynthesisUtterance(nextText);
-    const ukFemale = pickBritishFemaleVoice();
-    if (ukFemale) {
-      utterance.voice = ukFemale;
-      utterance.lang = ukFemale.lang || 'en-GB';
-    } else {
-      utterance.lang = 'en-GB';
-    }
-    utterance.rate = 0.98;
-    utterance.pitch = 1.08;
-
-    utterance.onend = () => {
-      isPlaying = false;
-      if (queue.length === 0) {
-        onSpeakingChange?.(false);
-      }
-      drain();
-    };
-    utterance.onerror = () => {
-      isPlaying = false;
-      if (queue.length === 0) {
-        onSpeakingChange?.(false);
-      }
-      drain();
-    };
-
-    window.speechSynthesis.speak(utterance);
-  };
-
-  return {
-    enqueue(text) {
-      const clean = String(text || '').trim();
-      if (!clean) return;
-      queue.push(clean);
-      drain();
-    },
-    stop() {
-      queue.length = 0;
-      isPlaying = false;
-      onSpeakingChange?.(false);
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        try {
-          window.speechSynthesis.cancel();
-        } catch {
-          // ignore
-        }
-      }
-    },
-  };
 }
 
 export default function LiveInterviewRoom({
@@ -143,31 +79,160 @@ export default function LiveInterviewRoom({
   const captureCanvasRef = useRef(null);
   const streamRef = useRef(null);
   const recognitionRef = useRef(null);
-  const micKeepAliveRef = useRef(false);
-  const sentFinalIndexRef = useRef(0);
-  const lastSpokenPhraseRef = useRef('');
+  const micActiveRef = useRef(false);
+  const isSpeakingOutRef = useRef(false);
+  const ttsQueueRef = useRef([]);
+  const lastSentNormRef = useRef('');
+  const lastSentAtRef = useRef(0);
+  const lastHeardNormRef = useRef('');
+  const lastHeardAtRef = useRef(0);
   const seenSpokenIdsRef = useRef(new Set());
-  const voiceQueueRef = useRef(null);
 
-  if (!voiceQueueRef.current) {
-    voiceQueueRef.current = createBritishFemaleQueue((speaking) => {
-      setIsInterviewerSpeaking(speaking);
-    });
-  }
+  const stopRecognition = () => {
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onresult = null;
+        recognitionRef.current.onerror = null;
+        recognitionRef.current.onend = null;
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null;
+    }
+  };
 
-  const sendApplicantChunk = (phrase) => {
-    const clean = String(phrase || '').replace(/\s+/g, ' ').trim();
-    if (!clean) return;
-    if (clean === lastSpokenPhraseRef.current) return;
-    lastSpokenPhraseRef.current = clean;
+  const startRecognitionNow = () => {
+    if (typeof window === 'undefined') return;
+    if (!micActiveRef.current || isSpeakingOutRef.current) return;
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) return;
 
-    update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
-      speaking: true,
-      transcript: clean,
-      spokenPrompt: clean,
-      spokenId: `app_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      updatedAt: Date.now(),
-    }).catch(() => {});
+    stopRecognition();
+
+    try {
+      const rec = new SpeechRecognition();
+      rec.lang = 'en-GB';
+      rec.interimResults = false;
+      rec.continuous = false;
+      rec.maxAlternatives = 1;
+      recognitionRef.current = rec;
+
+      rec.onresult = (event) => {
+        if (!micActiveRef.current || isSpeakingOutRef.current) return;
+        let finalChunk = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          if (event.results[i]?.isFinal) {
+            finalChunk += `${event.results[i][0]?.transcript || ''} `;
+          }
+        }
+        const clean = finalChunk.replace(/\s+/g, ' ').trim();
+        const norm = normalizePhrase(clean);
+        if (!clean || !norm) return;
+
+        const now = Date.now();
+        if (norm === lastSentNormRef.current && now - lastSentAtRef.current < 3000) {
+          return;
+        }
+        lastSentNormRef.current = norm;
+        lastSentAtRef.current = now;
+
+        setLiveTranscript(clean);
+        update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
+          speaking: true,
+          transcript: clean,
+          spokenPrompt: clean,
+          spokenId: `app_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          updatedAt: now,
+        }).catch(() => {});
+      };
+
+      rec.onerror = () => {
+        // Retry on transient speech errors while active
+      };
+
+      rec.onend = () => {
+        recognitionRef.current = null;
+        if (micActiveRef.current && !isSpeakingOutRef.current) {
+          setTimeout(() => {
+            if (micActiveRef.current && !isSpeakingOutRef.current) {
+              startRecognitionNow();
+            }
+          }, 180);
+        }
+      };
+
+      rec.start();
+    } catch {
+      // ignore if browser blocks until gesture
+    }
+  };
+
+  const drainTtsQueue = () => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      isSpeakingOutRef.current = false;
+      setIsInterviewerSpeaking(false);
+      return;
+    }
+    if (isSpeakingOutRef.current || ttsQueueRef.current.length === 0) return;
+
+    const text = ttsQueueRef.current.shift();
+    if (!text) {
+      drainTtsQueue();
+      return;
+    }
+
+    isSpeakingOutRef.current = true;
+    setIsInterviewerSpeaking(true);
+    stopRecognition();
+
+    const utterance = new SpeechSynthesisUtterance(text);
+    const voice = pickBritishFemaleVoice();
+    if (voice) {
+      utterance.voice = voice;
+      utterance.lang = voice.lang || 'en-GB';
+    } else {
+      utterance.lang = 'en-GB';
+    }
+    utterance.rate = 0.98;
+    utterance.pitch = 1.06;
+
+    const finishUtterance = () => {
+      if (ttsQueueRef.current.length > 0) {
+        isSpeakingOutRef.current = false;
+        drainTtsQueue();
+        return;
+      }
+      isSpeakingOutRef.current = false;
+      setIsInterviewerSpeaking(false);
+      if (micActiveRef.current) {
+        setTimeout(() => startRecognitionNow(), 250);
+      }
+    };
+
+    utterance.onend = finishUtterance;
+    utterance.onerror = finishUtterance;
+
+    try {
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      finishUtterance();
+    }
+  };
+
+  const enqueueInterviewerSpeech = (text) => {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    const norm = normalizePhrase(clean);
+    if (!clean || !norm) return;
+    const now = Date.now();
+    if (norm === lastHeardNormRef.current && now - lastHeardAtRef.current < 3000) {
+      return;
+    }
+    lastHeardNormRef.current = norm;
+    lastHeardAtRef.current = now;
+    ttsQueueRef.current.push(clean);
+    drainTtsQueue();
   };
 
   useEffect(() => {
@@ -205,20 +270,29 @@ export default function LiveInterviewRoom({
 
     startMedia();
 
+    // Unlock speech/recognition on first tap anywhere inside the room
+    const unlockOnInteraction = () => {
+      if (micActiveRef.current && !recognitionRef.current && !isSpeakingOutRef.current) {
+        startRecognitionNow();
+      }
+    };
+    window.addEventListener('pointerdown', unlockOnInteraction, { passive: true });
+
     return () => {
       active = false;
-      micKeepAliveRef.current = false;
-      voiceQueueRef.current?.stop();
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((t) => t.stop());
-      }
-      if (recognitionRef.current) {
+      micActiveRef.current = false;
+      ttsQueueRef.current = [];
+      stopRecognition();
+      window.removeEventListener('pointerdown', unlockOnInteraction);
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         try {
-          recognitionRef.current.onend = null;
-          recognitionRef.current.stop();
+          window.speechSynthesis.cancel();
         } catch {
           // ignore
         }
+      }
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
       }
     };
   }, []);
@@ -263,7 +337,6 @@ export default function LiveInterviewRoom({
     }
   }, [camOn]);
 
-  // Automatically start live mic recognition when room opens (and whenever micOn is true)
   useEffect(() => {
     if (streamRef.current) {
       streamRef.current.getAudioTracks().forEach((t) => {
@@ -271,104 +344,18 @@ export default function LiveInterviewRoom({
       });
     }
 
-    if (typeof window === 'undefined') return;
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) return;
-
     const shouldListen = micOn && session.status !== 'ended';
+    micActiveRef.current = shouldListen;
 
     if (shouldListen) {
-      micKeepAliveRef.current = true;
-
-      const startRec = () => {
-        if (!micKeepAliveRef.current) return;
-        try {
-          if (recognitionRef.current) {
-            try {
-              recognitionRef.current.onend = null;
-              recognitionRef.current.stop();
-            } catch {
-              // ignore
-            }
-          }
-
-          sentFinalIndexRef.current = 0;
-          const rec = new SpeechRecognition();
-          rec.lang = 'en-GB';
-          rec.interimResults = true;
-          rec.continuous = true;
-          recognitionRef.current = rec;
-
-          rec.onresult = (event) => {
-            let interimText = '';
-            let newFinalText = '';
-
-            for (let i = event.resultIndex; i < event.results.length; i++) {
-              const res = event.results[i];
-              const chunk = String(res[0]?.transcript || '').trim();
-              if (!chunk) continue;
-
-              if (res.isFinal) {
-                if (i >= sentFinalIndexRef.current) {
-                  sentFinalIndexRef.current = i + 1;
-                  newFinalText += `${chunk} `;
-                }
-              } else {
-                interimText += `${chunk} `;
-              }
-            }
-
-            const display = `${newFinalText} ${interimText}`.replace(/\s+/g, ' ').trim();
-            if (display) {
-              setLiveTranscript(display);
-              update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
-                speaking: true,
-                transcript: display,
-                updatedAt: Date.now(),
-              }).catch(() => {});
-            }
-
-            if (newFinalText.trim()) {
-              sendApplicantChunk(newFinalText);
-            }
-          };
-
-          rec.onend = () => {
-            if (micKeepAliveRef.current) {
-              try {
-                rec.start();
-              } catch {
-                // ignore
-              }
-            }
-          };
-
-          rec.start();
-        } catch {
-          // ignore
-        }
-      };
-
-      startRec();
+      startRecognitionNow();
     } else {
-      micKeepAliveRef.current = false;
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.onend = null;
-          recognitionRef.current.stop();
-        } catch {
-          // ignore
-        }
-      }
+      stopRecognition();
       update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
         speaking: false,
         updatedAt: Date.now(),
       }).catch(() => {});
     }
-
-    return () => {
-      micKeepAliveRef.current = false;
-    };
   }, [micOn, session.status, roomKey]);
 
   useEffect(() => {
@@ -404,7 +391,6 @@ export default function LiveInterviewRoom({
       };
       setSession(nextSession);
 
-      // Only play interviewer's spokenPrompt (never applicant's own spokenPrompt)
       if (
         nextSession.status === 'live' &&
         nextSession.spokenPrompt &&
@@ -413,11 +399,20 @@ export default function LiveInterviewRoom({
         !seenSpokenIdsRef.current.has(nextSession.spokenId)
       ) {
         seenSpokenIdsRef.current.add(nextSession.spokenId);
-        voiceQueueRef.current?.enqueue(nextSession.spokenPrompt);
+        enqueueInterviewerSpeech(nextSession.spokenPrompt);
       }
 
       if (nextSession.status === 'ended') {
-        voiceQueueRef.current?.stop();
+        micActiveRef.current = false;
+        ttsQueueRef.current = [];
+        stopRecognition();
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          try {
+            window.speechSynthesis.cancel();
+          } catch {
+            // ignore
+          }
+        }
       }
     });
 
