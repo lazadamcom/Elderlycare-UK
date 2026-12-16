@@ -29,6 +29,24 @@ function getRoomKey({ applicantEmail, applicationId, applicantName }) {
   return raw.replace(/[^a-z0-9]/g, '_');
 }
 
+function pickBritishFemaleVoice() {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+  const voices = window.speechSynthesis.getVoices() || [];
+  const ukVoices = voices.filter((v) => /en-GB|en_GB/i.test(v.lang));
+  const femaleHints =
+    /female|woman|libby|sonia|hazel|kate|serena|martha|victoria|fiona|emily|charlotte|chloe/i;
+  const maleHints = /\bdaniel\b|\boliver\b|\barthur\b|\bryan\b|\bgeorge\b|\bthomas\b|\bmale\b/i;
+
+  return (
+    ukVoices.find((v) => femaleHints.test(v.name)) ||
+    ukVoices.find((v) => !maleHints.test(v.name)) ||
+    ukVoices[0] ||
+    voices.find((v) => femaleHints.test(v.name)) ||
+    voices.find((v) => /^en/i.test(v.lang)) ||
+    null
+  );
+}
+
 export default function LiveInterviewRoom({
   applicantEmail,
   applicantName,
@@ -58,6 +76,65 @@ export default function LiveInterviewRoom({
   const pcRef = useRef(null);
   const pendingCandidatesRef = useRef([]);
   const handledOfferSdpRef = useRef('');
+  const seenAdminSpokenIdsRef = useRef(new Set());
+  const speechQueueRef = useRef([]);
+  const speakingOutRef = useRef(false);
+
+  const unlockAudioOutput = () => {
+    if (remoteAudioRef.current?.srcObject) {
+      remoteAudioRef.current.play().catch(() => {});
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.getVoices();
+    }
+  };
+
+  const drainSpeechQueue = () => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      speakingOutRef.current = false;
+      return;
+    }
+    if (speakingOutRef.current || speechQueueRef.current.length === 0) return;
+
+    const line = speechQueueRef.current.shift();
+    if (!line) {
+      drainSpeechQueue();
+      return;
+    }
+
+    speakingOutRef.current = true;
+    const utterance = new SpeechSynthesisUtterance(line);
+    const ukVoice = pickBritishFemaleVoice();
+    if (ukVoice) {
+      utterance.voice = ukVoice;
+      utterance.lang = ukVoice.lang || 'en-GB';
+    } else {
+      utterance.lang = 'en-GB';
+    }
+    utterance.rate = 0.98;
+    utterance.pitch = 1.06;
+
+    const done = () => {
+      speakingOutRef.current = false;
+      drainSpeechQueue();
+    };
+
+    utterance.onend = done;
+    utterance.onerror = done;
+
+    try {
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      done();
+    }
+  };
+
+  const enqueueAdminSpeech = (text) => {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    speechQueueRef.current.push(clean);
+    drainSpeechQueue();
+  };
 
   const cleanupPeer = () => {
     pendingCandidatesRef.current = [];
@@ -108,6 +185,13 @@ export default function LiveInterviewRoom({
   };
 
   useEffect(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.getVoices();
+      window.speechSynthesis.onvoiceschanged = () => {
+        window.speechSynthesis.getVoices();
+      };
+    }
+
     let active = true;
 
     async function startMedia() {
@@ -162,6 +246,15 @@ export default function LiveInterviewRoom({
     return () => {
       active = false;
       cleanupPeer();
+      speechQueueRef.current = [];
+      speakingOutRef.current = false;
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // ignore
+        }
+      }
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
@@ -169,7 +262,6 @@ export default function LiveInterviewRoom({
     };
   }, []);
 
-  // Listen for WebRTC offer from Admin and answer with applicant's real audio/video stream
   useEffect(() => {
     const offerRef = ref(db, `liveInterviews/${roomKey}/webrtc/adminOffer`);
     const unsubOffer = onValue(offerRef, async (snap) => {
@@ -203,15 +295,18 @@ export default function LiveInterviewRoom({
     const seenCandKeys = new Set();
     const unsubCands = onValue(adminCandRef, async (snap) => {
       const val = snap.val() || {};
+      const seenInSnapshot = new Set();
       for (const [key, cand] of Object.entries(val)) {
-        if (seenCandKeys.has(key) || !cand) continue;
-        seenCandKeys.add(key);
+        if (!cand) continue;
+        if (seenCandKeys.has(key)) continue;
+        seenInSnapshot.add(key);
         if (pcRef.current?.remoteDescription) {
           await pcRef.current.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
         } else {
           pendingCandidatesRef.current.push(cand);
         }
       }
+      seenInSnapshot.forEach((k) => seenCandKeys.add(k));
     });
 
     return () => {
@@ -220,7 +315,6 @@ export default function LiveInterviewRoom({
     };
   }, [roomKey]);
 
-  // Stream live video snapshot to Firebase for admin preview
   useEffect(() => {
     if (!camOn || session.status === 'ended') {
       update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
@@ -303,8 +397,28 @@ export default function LiveInterviewRoom({
         interviewerSpeaking: Boolean(val.interviewerSpeaking),
       });
 
+      if (
+        val.status === 'live' &&
+        val.spokenPrompt &&
+        val.spokenId &&
+        String(val.spokenId).startsWith('adm_') &&
+        !seenAdminSpokenIdsRef.current.has(val.spokenId)
+      ) {
+        seenAdminSpokenIdsRef.current.add(val.spokenId);
+        enqueueAdminSpeech(val.spokenPrompt);
+      }
+
       if (val.status === 'ended') {
         cleanupPeer();
+        speechQueueRef.current = [];
+        speakingOutRef.current = false;
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          try {
+            window.speechSynthesis.cancel();
+          } catch {
+            // ignore
+          }
+        }
       }
     });
 
@@ -323,7 +437,10 @@ export default function LiveInterviewRoom({
   const secs = String(elapsedSec % 60).padStart(2, '0');
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950 text-white flex flex-col">
+    <div
+      onClick={unlockAudioOutput}
+      className="fixed inset-0 z-50 bg-slate-950 text-white flex flex-col"
+    >
       <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
 
       <div className="px-4 sm:px-6 py-3.5 bg-slate-900/95 border-b border-slate-800 flex items-center justify-between gap-3">
@@ -430,7 +547,10 @@ export default function LiveInterviewRoom({
         <div className="px-4 py-4 bg-slate-900 border-t border-slate-800 flex items-center justify-center gap-4">
           <button
             type="button"
-            onClick={() => setMicOn((prev) => !prev)}
+            onClick={() => {
+              unlockAudioOutput();
+              setMicOn((prev) => !prev);
+            }}
             aria-label={micOn ? 'Mute microphone' : 'Unmute microphone'}
             className={`w-13 h-13 p-3.5 rounded-full border transition flex items-center justify-center ${
               micOn
@@ -443,7 +563,10 @@ export default function LiveInterviewRoom({
 
           <button
             type="button"
-            onClick={() => setCamOn((prev) => !prev)}
+            onClick={() => {
+              unlockAudioOutput();
+              setCamOn((prev) => !prev);
+            }}
             aria-label={camOn ? 'Turn camera off' : 'Turn camera on'}
             className={`w-13 h-13 p-3.5 rounded-full border transition flex items-center justify-center ${
               camOn
