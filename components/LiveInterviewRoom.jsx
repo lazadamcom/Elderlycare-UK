@@ -15,43 +15,96 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 
-function sanitizeRoomKey(emailOrId) {
-  return String(emailOrId || 'applicant')
+function getRoomKey({ applicantEmail, applicationId, applicantName }) {
+  const raw = String(applicantEmail || applicationId || applicantName || 'applicant')
     .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, '_');
+    .toLowerCase();
+  return raw.replace(/[^a-z0-9]/g, '_');
 }
 
-function speakBritish(text, onStart, onEnd) {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text) {
-    onEnd?.();
-    return;
-  }
+function createBritishVoiceQueue(onSpeakingChange) {
+  const queue = [];
+  let isPlaying = false;
 
-  window.speechSynthesis.cancel();
-  const utterance = new SpeechSynthesisUtterance(text);
-  const voices = window.speechSynthesis.getVoices() || [];
-  const ukVoice =
-    voices.find((v) => /en-GB|en_GB/i.test(v.lang)) ||
-    voices.find((v) =>
-      /british|uk|daniel|oliver|arthur|hazel|kate|libby|sonia|ryan/i.test(v.name)
-    ) ||
-    voices.find((v) => /^en/i.test(v.lang));
+  const pickBritishVoice = () => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+    const voices = window.speechSynthesis.getVoices() || [];
+    return (
+      voices.find((v) => /en-GB|en_GB/i.test(v.lang)) ||
+      voices.find((v) =>
+        /british|uk|daniel|oliver|arthur|hazel|kate|libby|sonia|ryan/i.test(v.name)
+      ) ||
+      voices.find((v) => /^en/i.test(v.lang)) ||
+      null
+    );
+  };
 
-  if (ukVoice) {
-    utterance.voice = ukVoice;
-    utterance.lang = ukVoice.lang || 'en-GB';
-  } else {
-    utterance.lang = 'en-GB';
-  }
+  const drain = () => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      isPlaying = false;
+      onSpeakingChange?.(false);
+      return;
+    }
+    if (isPlaying || queue.length === 0) return;
 
-  utterance.rate = 0.96;
-  utterance.pitch = 1.02;
-  utterance.onstart = () => onStart?.();
-  utterance.onend = () => onEnd?.();
-  utterance.onerror = () => onEnd?.();
+    const nextText = queue.shift();
+    if (!nextText) {
+      drain();
+      return;
+    }
 
-  window.speechSynthesis.speak(utterance);
+    isPlaying = true;
+    onSpeakingChange?.(true);
+
+    const utterance = new SpeechSynthesisUtterance(nextText);
+    const ukVoice = pickBritishVoice();
+    if (ukVoice) {
+      utterance.voice = ukVoice;
+      utterance.lang = ukVoice.lang || 'en-GB';
+    } else {
+      utterance.lang = 'en-GB';
+    }
+    utterance.rate = 1.02;
+    utterance.pitch = 1.02;
+
+    utterance.onend = () => {
+      isPlaying = false;
+      if (queue.length === 0) {
+        onSpeakingChange?.(false);
+      }
+      drain();
+    };
+    utterance.onerror = () => {
+      isPlaying = false;
+      if (queue.length === 0) {
+        onSpeakingChange?.(false);
+      }
+      drain();
+    };
+
+    window.speechSynthesis.speak(utterance);
+  };
+
+  return {
+    enqueue(text) {
+      const clean = String(text || '').trim();
+      if (!clean) return;
+      queue.push(clean);
+      drain();
+    },
+    stop() {
+      queue.length = 0;
+      isPlaying = false;
+      onSpeakingChange?.(false);
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // ignore
+        }
+      }
+    },
+  };
 }
 
 export default function LiveInterviewRoom({
@@ -61,11 +114,11 @@ export default function LiveInterviewRoom({
   applicationId,
   onClose,
 }) {
-  const roomKey = sanitizeRoomKey(applicationId || applicantEmail || applicantName);
+  const roomKey = getRoomKey({ applicantEmail, applicationId, applicantName });
   const roomRef = ref(db, `liveInterviews/${roomKey}`);
 
   const [session, setSession] = useState({
-    status: 'waiting', // 'waiting' | 'live' | 'ended'
+    status: 'waiting',
     interviewerName: 'Clara Bennett',
     interviewerTitle: 'Elderlycare UK · Recruitment Panel',
     spokenPrompt: '',
@@ -82,9 +135,17 @@ export default function LiveInterviewRoom({
   const [liveTranscript, setLiveTranscript] = useState('');
 
   const localVideoRef = useRef(null);
+  const captureCanvasRef = useRef(null);
   const streamRef = useRef(null);
   const recognitionRef = useRef(null);
-  const lastSpokenIdRef = useRef('');
+  const seenSpokenIdsRef = useRef(new Set());
+  const voiceQueueRef = useRef(null);
+
+  if (!voiceQueueRef.current) {
+    voiceQueueRef.current = createBritishVoiceQueue((speaking) => {
+      setIsInterviewerSpeaking(speaking);
+    });
+  }
 
   useEffect(() => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -99,7 +160,7 @@ export default function LiveInterviewRoom({
       if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return;
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user' },
+          video: { facingMode: 'user', width: { ideal: 320 }, height: { ideal: 240 } },
           audio: true,
         });
         if (!active) {
@@ -123,9 +184,7 @@ export default function LiveInterviewRoom({
 
     return () => {
       active = false;
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
+      voiceQueueRef.current?.stop();
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
       }
@@ -138,6 +197,39 @@ export default function LiveInterviewRoom({
       }
     };
   }, []);
+
+  // Stream live video snapshot to Firebase so the admin sees the applicant's live video
+  useEffect(() => {
+    if (!camOn || session.status === 'ended') {
+      update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
+        videoFrame: '',
+        cameraActive: false,
+      }).catch(() => {});
+      return;
+    }
+
+    const interval = setInterval(() => {
+      const vid = localVideoRef.current;
+      if (!vid || vid.readyState < 2) return;
+      if (!captureCanvasRef.current) {
+        captureCanvasRef.current = document.createElement('canvas');
+      }
+      const canvas = captureCanvasRef.current;
+      canvas.width = 240;
+      canvas.height = 180;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.45);
+      update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
+        videoFrame: dataUrl,
+        cameraActive: true,
+        frameUpdatedAt: Date.now(),
+      }).catch(() => {});
+    }, 350);
+
+    return () => clearInterval(interval);
+  }, [camOn, session.status, roomKey]);
 
   useEffect(() => {
     if (streamRef.current) {
@@ -159,40 +251,49 @@ export default function LiveInterviewRoom({
     if (!SpeechRecognition) return;
 
     if (micOn && session.status !== 'ended') {
-      try {
-        const rec = new SpeechRecognition();
-        rec.lang = 'en-GB';
-        rec.interimResults = true;
-        rec.continuous = true;
-        recognitionRef.current = rec;
+      const startContinuousRec = () => {
+        try {
+          const rec = new SpeechRecognition();
+          rec.lang = 'en-GB';
+          rec.interimResults = true;
+          rec.continuous = true;
+          recognitionRef.current = rec;
 
-        rec.onresult = (event) => {
-          let spoken = '';
-          for (let i = 0; i < event.results.length; i++) {
-            spoken += `${event.results[i][0]?.transcript || ''} `;
-          }
-          const clean = spoken.trim();
-          setLiveTranscript(clean);
-          update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
-            speaking: true,
-            transcript: clean,
-            updatedAt: Date.now(),
-          }).catch(() => {});
-        };
+          rec.onresult = (event) => {
+            let spoken = '';
+            for (let i = event.resultIndex; i < event.results.length; i++) {
+              spoken += `${event.results[i][0]?.transcript || ''} `;
+            }
+            const clean = spoken.trim();
+            if (!clean) return;
+            setLiveTranscript(clean);
+            update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
+              speaking: true,
+              transcript: clean,
+              updatedAt: Date.now(),
+            }).catch(() => {});
+          };
 
-        rec.onend = () => {
-          update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
-            speaking: false,
-            updatedAt: Date.now(),
-          }).catch(() => {});
-        };
+          rec.onend = () => {
+            if (micOn && session.status !== 'ended') {
+              try {
+                rec.start();
+              } catch {
+                // ignore
+              }
+            }
+          };
 
-        rec.start();
-      } catch {
-        // ignore if already started
-      }
+          rec.start();
+        } catch {
+          // ignore if already started
+        }
+      };
+
+      startContinuousRec();
     } else if (recognitionRef.current) {
       try {
+        recognitionRef.current.onend = null;
         recognitionRef.current.stop();
       } catch {
         // ignore
@@ -241,23 +342,14 @@ export default function LiveInterviewRoom({
         nextSession.status === 'live' &&
         nextSession.spokenPrompt &&
         nextSession.spokenId &&
-        nextSession.spokenId !== lastSpokenIdRef.current
+        !seenSpokenIdsRef.current.has(nextSession.spokenId)
       ) {
-        lastSpokenIdRef.current = nextSession.spokenId;
-        speakBritish(
-          nextSession.spokenPrompt,
-          () => setIsInterviewerSpeaking(true),
-          () => setIsInterviewerSpeaking(false)
-        );
+        seenSpokenIdsRef.current.add(nextSession.spokenId);
+        voiceQueueRef.current?.enqueue(nextSession.spokenPrompt);
       }
 
-      if (
-        nextSession.status === 'ended' &&
-        typeof window !== 'undefined' &&
-        'speechSynthesis' in window
-      ) {
-        window.speechSynthesis.cancel();
-        setIsInterviewerSpeaking(false);
+      if (nextSession.status === 'ended') {
+        voiceQueueRef.current?.stop();
       }
     });
 
@@ -331,9 +423,9 @@ export default function LiveInterviewRoom({
             </button>
           </div>
         ) : (
-          <>
-            {/* Interviewer Video Tile */}
-            <div className="w-full max-w-3xl aspect-video max-h-[68vh] rounded-3xl bg-slate-900/90 border border-blue-400/25 shadow-2xl relative flex flex-col items-center justify-center p-6 text-center">
+          <div className="w-full max-w-4xl flex flex-col md:flex-row items-center justify-center gap-4">
+            {/* Interviewer Stage (Clara Bennett / Elderlycare UK · Recruitment Panel unobstructed) */}
+            <div className="w-full md:flex-1 aspect-video max-h-[62vh] rounded-3xl bg-slate-900/90 border border-blue-400/25 shadow-2xl flex flex-col items-center justify-center p-6 text-center">
               <div
                 className={`w-24 h-24 sm:w-28 sm:h-28 rounded-full bg-blue-900 border-4 flex items-center justify-center transition ${
                   speakingNow ? 'border-emerald-400 scale-105' : 'border-blue-400/40'
@@ -353,55 +445,38 @@ export default function LiveInterviewRoom({
                   <span>Speaking (British English)</span>
                 </div>
               )}
-
-              {session.spokenPrompt && session.status === 'live' && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    speakBritish(
-                      session.spokenPrompt,
-                      () => setIsInterviewerSpeaking(true),
-                      () => setIsInterviewerSpeaking(false)
-                    )
-                  }
-                  className="mt-4 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-blue-100"
-                >
-                  <Volume2 className="w-4 h-4" />
-                  <span>Replay Voice</span>
-                </button>
-              )}
-
-              {/* Picture-in-Picture Self Camera (Applicant) */}
-              <div className="absolute bottom-4 right-4 w-28 h-36 sm:w-36 sm:h-44 rounded-2xl bg-slate-800 border-2 border-white/25 overflow-hidden shadow-xl flex items-center justify-center">
-                <video
-                  ref={localVideoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  className={`w-full h-full object-cover ${camOn ? 'block' : 'hidden'}`}
-                />
-                {!camOn && (
-                  <div className="text-center px-2">
-                    <VideoOff className="w-6 h-6 text-slate-400 mx-auto mb-1" />
-                    <span className="text-[11px] font-bold text-slate-300">Camera Off</span>
-                  </div>
-                )}
-                <span className="absolute bottom-1.5 left-2 px-2 py-0.5 rounded bg-black/60 text-[10px] font-bold">
-                  You
-                </span>
-              </div>
             </div>
 
-            {mediaError && (
-              <p className="mt-3 text-xs font-semibold text-amber-300">{mediaError}</p>
-            )}
+            {/* Applicant Camera Frame positioned cleanly beside/outside the interviewer card */}
+            <div className="w-44 h-36 sm:w-52 sm:h-40 md:w-56 md:h-44 rounded-2xl bg-slate-800 border-2 border-white/25 overflow-hidden shadow-xl relative flex items-center justify-center shrink-0">
+              <video
+                ref={localVideoRef}
+                autoPlay
+                playsInline
+                muted
+                className={`w-full h-full object-cover ${camOn ? 'block' : 'hidden'}`}
+              />
+              {!camOn && (
+                <div className="text-center px-2">
+                  <VideoOff className="w-6 h-6 text-slate-400 mx-auto mb-1" />
+                  <span className="text-[11px] font-bold text-slate-300">Camera Off</span>
+                </div>
+              )}
+              <span className="absolute bottom-1.5 left-2 px-2 py-0.5 rounded bg-black/65 text-[10px] font-bold">
+                You
+              </span>
+            </div>
+          </div>
+        )}
 
-            {micOn && liveTranscript && (
-              <p className="mt-3 max-w-2xl text-center text-xs sm:text-sm text-blue-100 bg-slate-900/80 border border-slate-700 px-4 py-2 rounded-xl">
-                {liveTranscript}
-              </p>
-            )}
-          </>
+        {mediaError && (
+          <p className="mt-3 text-xs font-semibold text-amber-300">{mediaError}</p>
+        )}
+
+        {micOn && liveTranscript && session.status !== 'ended' && (
+          <p className="mt-3 max-w-2xl text-center text-xs sm:text-sm text-blue-100 bg-slate-900/80 border border-slate-700 px-4 py-2 rounded-xl">
+            {liveTranscript}
+          </p>
         )}
       </div>
 
