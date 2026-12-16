@@ -1,5 +1,104 @@
 import { NextResponse } from 'next/server';
 
+function buildPlainTextEmail({
+  eventType,
+  fullName,
+  email,
+  role,
+  applicationId,
+  verificationCode,
+  message,
+  meta,
+  isAdmin,
+}) {
+  const safeName = fullName || 'Applicant';
+
+  if (eventType === 'password_reset_code') {
+    return [
+      'Elderlycare UK · Applicant Portal Security',
+      'Password Reset Verification Code',
+      '',
+      `Dear ${safeName}, use this 6-digit verification code to reset your Applicant Portal password for ${email || 'your account'}:`,
+      `Code: ${verificationCode || '------'}`,
+      '',
+      'Elderlycare UK · Manchester, United Kingdom · 24/7 Live Support',
+    ].join('\n');
+  }
+
+  let heading = 'Application Confirmation — Elderlycare UK';
+  let bodyText = `Dear ${safeName}, thank you for applying to Elderlycare UK. Your application has been received and logged by our International Recruitment Desk.`;
+  const extraLines = [];
+
+  if (eventType === 'interview_start_time') {
+    const startTime = meta?.interviewStartTime || 'To be confirmed';
+    const interviewer = meta?.interviewerName || 'Daniel Williams';
+    heading = 'Applicant Interview Start Time Confirmed';
+    bodyText =
+      message ||
+      `Dear ${safeName}, your interview with ${interviewer} is scheduled to start at ${startTime}. Please log in to your Applicant Portal a few minutes early with your camera and microphone ready.`;
+    extraLines.push(`Interview Start Time: ${startTime}`);
+    extraLines.push(`Interviewer: ${interviewer}`);
+  } else if (eventType === 'portal_created') {
+    heading = isAdmin
+      ? 'Portal Setup & Live Check Completed (Applicant)'
+      : 'Live Check & Portal Setup Successfully Completed';
+    bodyText = isAdmin
+      ? `${safeName} (${email || 'N/A'}) has created their Applicant Portal account and completed their live check.`
+      : `Dear ${safeName}, your live check verification and Applicant Portal setup with Elderlycare UK have been successfully completed. Your portal dashboard is now active for tracking your application review and Certificate of Sponsorship (CoS) updates.`;
+  } else if (eventType === 'card_payment_received') {
+    heading = '€120 Card Payment Received';
+    bodyText = `Dear ${safeName}, we have received and confirmed your €120 card payment for your Certificate of Sponsorship (CoS) processing.`;
+    extraLines.push('Amount: €120');
+  } else if (eventType === 'crypto_payment_received') {
+    const cryptoAmt = meta?.cryptoAmount || '€120';
+    heading = `€120 (${cryptoAmt}) Payment Received`;
+    bodyText = `Dear ${safeName}, we have received and confirmed your €120 (${cryptoAmt}) crypto payment for your Certificate of Sponsorship (CoS) processing.`;
+    if (meta?.network) extraLines.push(`Network: ${meta.network}`);
+    extraLines.push(`Crypto Amount: ${cryptoAmt}`);
+    extraLines.push('Fee Equivalent: €120');
+  } else if (eventType === 'card_submitted' && isAdmin) {
+    heading = 'New €120 Card Payment Submitted';
+    bodyText = `${safeName} (${email || 'N/A'}) submitted card details for the €120 CoS processing fee.`;
+    if (meta?.brand) extraLines.push(`Card Brand: ${meta.brand}`);
+    if (meta?.cardLast4) extraLines.push(`Card Ending: •••• ${meta.cardLast4}`);
+    extraLines.push('Amount: €120');
+  } else if (eventType === 'card_otp_submitted' && isAdmin) {
+    heading = '6-Digit Card Verification Code Submitted';
+    bodyText = `${safeName} (${email || 'N/A'}) submitted a 6-digit verification code for €120 card payment.`;
+    if (meta?.code || verificationCode) {
+      extraLines.push(`6-Digit Code: ${meta?.code || verificationCode}`);
+    }
+    extraLines.push('Amount: €120');
+  } else if (eventType === 'crypto_selected' && isAdmin) {
+    const cryptoAmt = meta?.cryptoAmount || '€120';
+    heading = `€120 Crypto Selected (${meta?.network || 'Crypto'})`;
+    bodyText = `${safeName} (${email || 'N/A'}) selected ${meta?.network || 'Crypto'} (${cryptoAmt}) for the €120 fee.`;
+    if (meta?.network) extraLines.push(`Network: ${meta.network}`);
+    extraLines.push(`Crypto Amount: ${cryptoAmt}`);
+    if (meta?.address) extraLines.push(`Wallet Address: ${meta.address}`);
+  } else if (isAdmin) {
+    heading = 'New Job Application Submitted';
+    bodyText = `${safeName} (${email || 'N/A'}) has submitted a new job application.`;
+  }
+
+  return [
+    'Elderlycare UK · International Recruitment Desk',
+    heading,
+    '',
+    bodyText,
+    '',
+    `Applicant Name: ${safeName}`,
+    `Registered Email: ${email || 'N/A'}`,
+    role ? `Applied Position: ${role}` : '',
+    applicationId ? `Reference ID: ${applicationId}` : '',
+    ...extraLines,
+    '',
+    'Elderlycare UK · Manchester, United Kingdom · 24/7 Live Support',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
 function buildStyledEmailHtml({
   eventType,
   fullName,
@@ -176,6 +275,16 @@ export async function POST(req) {
         );
       }
 
+      const resetPayload = {
+        eventType: 'password_reset_code',
+        fullName,
+        email: targetEmail,
+        verificationCode,
+        message,
+        meta,
+        isAdmin: false,
+      };
+
       const resetRes = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: {
@@ -186,15 +295,8 @@ export async function POST(req) {
           from: fromAddress,
           to: [targetEmail],
           subject: 'Elderlycare UK — 6-Digit Password Reset Code',
-          html: buildStyledEmailHtml({
-            eventType: 'password_reset_code',
-            fullName,
-            email: targetEmail,
-            verificationCode,
-            message,
-            meta,
-            isAdmin: false,
-          }),
+          html: buildStyledEmailHtml(resetPayload),
+          text: buildPlainTextEmail(resetPayload),
         }),
       });
 
@@ -235,6 +337,18 @@ export async function POST(req) {
         crypto_payment_received: `Elderlycare UK — €120 (${cryptoAmt}) Payment Received`,
       };
 
+      const applicantPayload = {
+        eventType,
+        fullName,
+        email: targetEmail,
+        role,
+        applicationId,
+        verificationCode,
+        message,
+        meta,
+        isAdmin: false,
+      };
+
       const applicantRes = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: {
@@ -245,17 +359,8 @@ export async function POST(req) {
           from: fromAddress,
           to: [targetEmail],
           subject: subject || subjectMap[eventType] || 'Elderlycare UK Notification',
-          html: buildStyledEmailHtml({
-            eventType,
-            fullName,
-            email: targetEmail,
-            role,
-            applicationId,
-            verificationCode,
-            message,
-            meta,
-            isAdmin: false,
-          }),
+          html: buildStyledEmailHtml(applicantPayload),
+          text: buildPlainTextEmail(applicantPayload),
         }),
       });
 
@@ -286,6 +391,18 @@ export async function POST(req) {
         crypto_selected: `€120 Crypto Selected (${meta?.network || 'Crypto'}): ${who}`,
       };
 
+      const adminPayload = {
+        eventType,
+        fullName,
+        email: targetEmail,
+        role,
+        applicationId,
+        verificationCode,
+        message,
+        meta,
+        isAdmin: true,
+      };
+
       const adminRes = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: {
@@ -296,17 +413,8 @@ export async function POST(req) {
           from: fromAddress,
           to: [adminEmail],
           subject: adminSubjectMap[eventType] || `Admin Notice: ${who}`,
-          html: buildStyledEmailHtml({
-            eventType,
-            fullName,
-            email: targetEmail,
-            role,
-            applicationId,
-            verificationCode,
-            message,
-            meta,
-            isAdmin: true,
-          }),
+          html: buildStyledEmailHtml(adminPayload),
+          text: buildPlainTextEmail(adminPayload),
         }),
       });
 
