@@ -36,6 +36,7 @@ import {
   Copy,
   Check,
   Video,
+  CalendarClock,
 } from 'lucide-react';
 
 const MSG_NO_APPLICATION =
@@ -48,7 +49,7 @@ const MSG_ACCOUNT_EXISTS =
 const MSG_TEMPORARY_ISSUE =
   "We couldn't verify your application right now. Please try again in a moment.";
 
-const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+const FORTY_EIGHT_HOURS_MS = 48 * 60 * 60 * 1000;
 const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
 const MAX_FAILED_ATTEMPTS = 3;
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
@@ -250,13 +251,13 @@ async function triggerPhoneNotifications(email) {
     if (Date.now() - lastSent < TWELVE_HOURS_MS) return;
 
     new Notification('Elderlycare UK – Ongoing Application', {
-      body: 'Your UK sponsorship application is active. Complete your €120 CoS processing fee within 24 hours.',
+      body: 'Your UK sponsorship application is active. Complete your €120 CoS processing fee within 48 hours.',
       icon: '/Elderlycarevid/Elderlycareuklogo.png',
     });
 
     setTimeout(() => {
-      new Notification('Elderlycare UK – 24-Hour CoS Fee Window', {
-        body: 'Reminder: Complete your Certificate of Sponsorship (CoS) €120 processing fee within the 24-hour window.',
+      new Notification('Elderlycare UK – 48-Hour CoS Fee Window', {
+        body: 'Reminder: Complete your Certificate of Sponsorship (CoS) €120 processing fee within the 48-hour window.',
         icon: '/Elderlycarevid/Elderlycareuklogo.png',
       });
     }, 4000);
@@ -291,6 +292,7 @@ function PortalContent() {
   const scanCameraInputRef = useRef(null);
 
   const [application, setApplication] = useState(null);
+  const [interviewRoomData, setInterviewRoomData] = useState(null);
   const [appLoading, setAppLoading] = useState(false);
   const [paymentNotice, setPaymentNotice] = useState('');
   const [personalDetailsOpen, setPersonalDetailsOpen] = useState(false);
@@ -486,8 +488,14 @@ function PortalContent() {
   useEffect(() => {
     if (!user?.email) {
       setApplication(null);
+      setInterviewRoomData(null);
       return;
     }
+
+    const roomKey = sanitizeKey(user.email);
+    const unsubRoom = onValue(ref(db, `liveInterviews/${roomKey}`), (snap) => {
+      setInterviewRoomData(snap.val() || null);
+    });
 
     let unsubRecord = null;
     const loadApplicant = async () => {
@@ -543,6 +551,7 @@ function PortalContent() {
 
     loadApplicant();
     return () => {
+      unsubRoom();
       if (unsubRecord) unsubRecord();
     };
   }, [user]);
@@ -579,19 +588,35 @@ function PortalContent() {
     };
   }, [user]);
 
+  const interviewCompleted =
+    Boolean(application?.interviewCompleted) ||
+    interviewRoomData?.status === 'ended' ||
+    Boolean(interviewRoomData?.endedAt);
+
+  const scheduledStartLabel =
+    interviewRoomData?.scheduledStartLabel || application?.interviewStartLabel || '';
+
+  const movingNewsMessage = interviewCompleted
+    ? 'CoS Payment Stage Open: Your interview is complete. Please complete your €120 Certificate of Sponsorship payment within the 48-hour payment window.'
+    : scheduledStartLabel
+      ? `Applicant Interview Notice: Your interview with Daniel Williams is scheduled to start at ${scheduledStartLabel}. Please join on time with your camera and microphone enabled.`
+      : 'Applicant Interview Notice: Your interview time will be communicated to you shortly via your registered email. Your interview takes place within 24 hours after application.';
+
   const portalUpdateItems = [
     {
       id: 'portal_status_update',
       source: 'Portal Update',
       title: 'Application Status',
-      body: 'Application Received – Live Check Completed. Additional review in progress.',
+      body: 'Application Received – Live Check Completed.',
       createdAt: application?.cosWindowIssuedAt || 1,
     },
     {
       id: 'portal_cos_window',
       source: 'Portal Update',
       title: 'CoS €120 Processing Fee',
-      body: 'Complete your €120 Certificate of Sponsorship fee within the 24-hour window.',
+      body: interviewCompleted
+        ? 'Interview completed. Complete your €120 Certificate of Sponsorship fee within the 48-hour payment window.'
+        : 'Your interview time will be communicated to you shortly via your registered email (within 24 hours after application).',
       createdAt: (application?.cosWindowIssuedAt || 1) + 100,
     },
   ];
@@ -1898,7 +1923,7 @@ function PortalContent() {
     ? application.applicationId.slice(-8).toUpperCase()
     : '4VWO0KZJ';
   const issuedAt = application?.cosWindowIssuedAt || nowMs;
-  const countdown = formatCountdown(issuedAt + TWENTY_FOUR_HOURS_MS - nowMs);
+  const countdown = formatCountdown(issuedAt + FORTY_EIGHT_HOURS_MS - nowMs);
 
   return (
     <div className="py-5 sm:py-8">
@@ -1936,18 +1961,12 @@ function PortalContent() {
 
         <div className="bg-gradient-to-r from-blue-950 via-blue-900 to-blue-950 text-white rounded-2xl px-3 py-2.5 overflow-hidden border border-amber-400/60 flex items-center gap-3">
           <span className="px-2.5 py-1 rounded-lg bg-amber-400 text-slate-950 text-xs font-black uppercase tracking-wide shrink-0">
-            Notice
+            {interviewCompleted ? 'CoS Payment' : 'Interview'}
           </span>
           <div className="overflow-hidden flex-1">
             <div className="portal-news-track text-sm sm:text-base font-extrabold text-amber-100">
-              <span className="mr-12">
-                Your UK sponsorship application is active — Complete your €120 CoS processing fee
-                within 24 hours.
-              </span>
-              <span className="mr-12">
-                Your UK sponsorship application is active — Complete your €120 CoS processing fee
-                within 24 hours.
-              </span>
+              <span className="mr-12">{movingNewsMessage}</span>
+              <span className="mr-12">{movingNewsMessage}</span>
             </div>
           </div>
         </div>
@@ -2061,12 +2080,32 @@ function PortalContent() {
                 </p>
               </div>
 
-              <div className="p-4 sm:p-5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
-                <p className="text-base font-bold text-slate-950">Additional Review</p>
+              <div className="p-4 sm:p-5 rounded-2xl bg-blue-50/80 border-2 border-blue-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h3 className="text-lg sm:text-xl font-black text-blue-950 flex items-center gap-2">
+                    <Video className="w-5 h-5 text-blue-700 shrink-0" />
+                    <span>Applicant interview</span>
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setInterviewOpen(true)}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-extrabold transition whitespace-nowrap"
+                  >
+                    <Video className="w-4 h-4 shrink-0" />
+                    <span>Interview</span>
+                  </button>
+                </div>
                 <p className="text-sm sm:text-base text-slate-800 leading-relaxed">
-                  Your application is now undergoing additional review. Please check your
-                  registered email address and applicant portal for updates.
+                  Your interview time will be communicated to you shortly via your registered
+                  email. Your interview takes place within <strong>24 hours</strong> after
+                  application.
                 </p>
+                {scheduledStartLabel && (
+                  <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white border border-blue-200 text-xs sm:text-sm font-extrabold text-blue-950">
+                    <CalendarClock className="w-4 h-4 text-blue-700 shrink-0" />
+                    <span>Interview Start Time: {scheduledStartLabel}</span>
+                  </div>
+                )}
               </div>
 
               <div className="border border-slate-200 rounded-xl overflow-hidden">
@@ -2204,7 +2243,7 @@ function PortalContent() {
               <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
                 <div>
                   <p className="text-sm sm:text-base font-bold text-slate-900">
-                    24-Hour Payment Window
+                    48-Hour Payment Window
                   </p>
                   <p className="text-sm text-slate-600">
                     {countdown.expired ? 'Window expired' : 'Remaining time'}
