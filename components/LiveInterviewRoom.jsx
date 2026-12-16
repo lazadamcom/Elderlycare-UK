@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { ref, onValue, set, update, push } from 'firebase/database';
 import { db } from '@/lib/firebase';
 import { getRtcConfig } from '@/lib/rtcConfig';
@@ -21,26 +21,6 @@ function getRoomKey({ applicantEmail, applicationId, applicantName }) {
     .trim()
     .toLowerCase();
   return raw.replace(/[^a-z0-9]/g, '_');
-}
-
-function pickBritishFemaleVoice() {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
-  const voices = window.speechSynthesis.getVoices() || [];
-  if (!voices.length) return null;
-
-  const ukVoices = voices.filter((v) => /en[-_]GB/i.test(v.lang));
-  const femaleHints =
-    /female|woman|libby|sonia|hazel|kate|serena|martha|victoria|fiona|emily|charlotte|chloe/i;
-  const maleHints = /\bdaniel\b|\boliver\b|\barthur\b|\bryan\b|\bgeorge\b|\bthomas\b|\bmale\b/i;
-
-  return (
-    ukVoices.find((v) => femaleHints.test(v.name)) ||
-    ukVoices.find((v) => !maleHints.test(v.name)) ||
-    ukVoices[0] ||
-    voices.find((v) => /^en[-_]/i.test(v.lang) && femaleHints.test(v.name)) ||
-    voices.find((v) => /^en/i.test(v.lang)) ||
-    voices[0]
-  );
 }
 
 export default function LiveInterviewRoom({
@@ -72,11 +52,9 @@ export default function LiveInterviewRoom({
   const pcRef = useRef(null);
   const pendingCandidatesRef = useRef([]);
   const handledOfferSdpRef = useRef('');
-  const seenAdminSpokenIdsRef = useRef(new Set());
-  const speechQueueRef = useRef([]);
-  const speakingOutRef = useRef(false);
+  const renegotiatingRef = useRef(false);
 
-  const unlockAudioOutput = () => {
+  const unlockAudioOutput = useCallback(() => {
     if (remoteAudioRef.current) {
       remoteAudioRef.current.muted = false;
       remoteAudioRef.current.volume = 1;
@@ -84,130 +62,108 @@ export default function LiveInterviewRoom({
         remoteAudioRef.current.play().catch(() => {});
       }
     }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.getVoices();
-      if (window.speechSynthesis.paused) {
-        try {
-          window.speechSynthesis.resume();
-        } catch {
-          // ignore
-        }
-      }
-      if (!speakingOutRef.current && speechQueueRef.current.length > 0) {
-        drainSpeechQueue();
-      }
-    }
-  };
+  }, []);
 
-  const drainSpeechQueue = () => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      speakingOutRef.current = false;
-      return;
-    }
-    if (speakingOutRef.current || speechQueueRef.current.length === 0) return;
-
-    const line = speechQueueRef.current.shift();
-    if (!line) {
-      drainSpeechQueue();
-      return;
-    }
-
-    speakingOutRef.current = true;
-    const utterance = new SpeechSynthesisUtterance(line);
-    const ukFemale = pickBritishFemaleVoice();
-    if (ukFemale) {
-      utterance.voice = ukFemale;
-      utterance.lang = ukFemale.lang || 'en-GB';
-    } else {
-      utterance.lang = 'en-GB';
-    }
-    utterance.rate = 0.98;
-    utterance.pitch = 1.06;
-
-    const done = () => {
-      speakingOutRef.current = false;
-      drainSpeechQueue();
-    };
-
-    utterance.onend = done;
-    utterance.onerror = done;
-
-    try {
-      if (window.speechSynthesis.paused) {
-        window.speechSynthesis.resume();
-      }
-      window.speechSynthesis.speak(utterance);
-    } catch {
-      done();
-    }
-  };
-
-  const enqueueAdminSpeech = (text) => {
-    const clean = String(text || '').replace(/\s+/g, ' ').trim();
-    if (!clean) return;
-    speechQueueRef.current.push(clean);
-    drainSpeechQueue();
-  };
-
-  const cleanupPeer = () => {
+  const cleanupPeer = useCallback(() => {
     pendingCandidatesRef.current = [];
     handledOfferSdpRef.current = '';
+    renegotiatingRef.current = false;
     if (pcRef.current) {
       try {
         pcRef.current.ontrack = null;
         pcRef.current.onicecandidate = null;
+        pcRef.current.oniceconnectionstatechange = null;
         pcRef.current.close();
       } catch {
         // ignore
       }
       pcRef.current = null;
     }
-  };
+  }, []);
 
-  const ensurePeerConnection = async (mediaStream) => {
-    if (pcRef.current) return pcRef.current;
+  const createAndSendAnswer = useCallback(
+    async (pc, offer) => {
+      await pc.setRemoteDescription(new RTCSessionDescription(offer));
 
-    const rtcConfig = await getRtcConfig();
-    const pc = new RTCPeerConnection(rtcConfig);
-    pcRef.current = pc;
+      for (const cand of pendingCandidatesRef.current) {
+        await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+      }
+      pendingCandidatesRef.current = [];
 
-    const activeStream = mediaStream || streamRef.current;
-    if (activeStream) {
-      activeStream.getTracks().forEach((track) => {
-        pc.addTrack(track, activeStream);
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+
+      await set(ref(db, `liveInterviews/${roomKey}/webrtc/applicantAnswer`), {
+        type: answer.type,
+        sdp: answer.sdp,
+        updatedAt: Date.now(),
       });
-    }
+    },
+    [roomKey]
+  );
 
-    pc.ontrack = (event) => {
-      const [remoteStream] = event.streams || [];
-      if (remoteAudioRef.current && remoteStream) {
-        remoteAudioRef.current.srcObject = remoteStream;
-        remoteAudioRef.current.muted = false;
-        remoteAudioRef.current.volume = 1;
-        remoteAudioRef.current.play().catch(() => {});
+  const ensurePeerConnection = useCallback(
+    async (mediaStream) => {
+      if (pcRef.current) return pcRef.current;
+
+      const rtcConfig = await getRtcConfig();
+      const pc = new RTCPeerConnection(rtcConfig);
+      pcRef.current = pc;
+
+      const activeStream = mediaStream || streamRef.current;
+      if (activeStream) {
+        activeStream.getTracks().forEach((track) => {
+          pc.addTrack(track, activeStream);
+        });
       }
-    };
 
-    pc.onicecandidate = (event) => {
-      if (event.candidate) {
-        push(
-          ref(db, `liveInterviews/${roomKey}/webrtc/applicantCandidates`),
-          event.candidate.toJSON()
-        ).catch(() => {});
-      }
-    };
+      pc.ontrack = (event) => {
+        const [remoteStream] = event.streams || [];
+        if (remoteAudioRef.current && remoteStream) {
+          remoteAudioRef.current.srcObject = remoteStream;
+          remoteAudioRef.current.muted = false;
+          remoteAudioRef.current.volume = 1;
+          remoteAudioRef.current.play().catch(() => {});
+        }
+      };
 
-    return pc;
-  };
+      pc.onicecandidate = (event) => {
+        if (event.candidate) {
+          push(
+            ref(db, `liveInterviews/${roomKey}/webrtc/applicantCandidates`),
+            event.candidate.toJSON()
+          ).catch(() => {});
+        }
+      };
+
+      pc.oniceconnectionstatechange = async () => {
+        const state = pc.iceConnectionState;
+        if ((state === 'failed' || state === 'disconnected') && !renegotiatingRef.current) {
+          renegotiatingRef.current = true;
+          try {
+            const offer = await pc.createOffer({ iceRestart: true });
+            await pc.setLocalDescription(offer);
+            await set(ref(db, `liveInterviews/${roomKey}/webrtc/applicantRestartOffer`), {
+              type: offer.type,
+              sdp: offer.sdp,
+              createdAt: Date.now(),
+            });
+          } catch {
+            // ignore transient restart errors
+          } finally {
+            setTimeout(() => {
+              renegotiatingRef.current = false;
+            }, 1500);
+          }
+        }
+      };
+
+      return pc;
+    },
+    [roomKey]
+  );
 
   useEffect(() => {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.getVoices();
-      window.speechSynthesis.onvoiceschanged = () => {
-        window.speechSynthesis.getVoices();
-      };
-    }
-
     let active = true;
 
     async function startMedia() {
@@ -218,7 +174,11 @@ export default function LiveInterviewRoom({
 
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+          video: {
+            facingMode: 'user',
+            width: { ideal: 960 },
+            height: { ideal: 720 },
+          },
           audio: {
             echoCancellation: true,
             noiseSuppression: true,
@@ -262,21 +222,12 @@ export default function LiveInterviewRoom({
     return () => {
       active = false;
       cleanupPeer();
-      speechQueueRef.current = [];
-      speakingOutRef.current = false;
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        try {
-          window.speechSynthesis.cancel();
-        } catch {
-          // ignore
-        }
-      }
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
       }
     };
-  }, []);
+  }, [cleanupPeer]);
 
   useEffect(() => {
     const offerRef = ref(db, `liveInterviews/${roomKey}/webrtc/adminOffer`);
@@ -287,24 +238,21 @@ export default function LiveInterviewRoom({
 
       try {
         const pc = await ensurePeerConnection(streamRef.current);
-        await pc.setRemoteDescription(new RTCSessionDescription(offer));
-
-        for (const cand of pendingCandidatesRef.current) {
-          await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
-        }
-        pendingCandidatesRef.current = [];
-
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-
-        await set(ref(db, `liveInterviews/${roomKey}/webrtc/applicantAnswer`), {
-          type: answer.type,
-          sdp: answer.sdp,
-          updatedAt: Date.now(),
-        });
+        await createAndSendAnswer(pc, offer);
       } catch {
         // ignore negotiation errors until next offer
       }
+    });
+
+    const restartAnsRef = ref(db, `liveInterviews/${roomKey}/webrtc/adminRestartAnswer`);
+    let lastRestartAnsSdp = '';
+    const unsubRestartAns = onValue(restartAnsRef, async (snap) => {
+      const ans = snap.val();
+      const pc = pcRef.current;
+      if (!ans?.sdp || !pc || ans.sdp === lastRestartAnsSdp) return;
+      if (pc.signalingState !== 'have-local-offer') return;
+      lastRestartAnsSdp = ans.sdp;
+      await pc.setRemoteDescription(new RTCSessionDescription(ans)).catch(() => {});
     });
 
     const adminCandRef = ref(db, `liveInterviews/${roomKey}/webrtc/adminCandidates`);
@@ -313,8 +261,7 @@ export default function LiveInterviewRoom({
       const val = snap.val() || {};
       const seenInSnapshot = new Set();
       for (const [key, cand] of Object.entries(val)) {
-        if (!cand) continue;
-        if (seenCandKeys.has(key)) continue;
+        if (!cand || seenCandKeys.has(key)) continue;
         seenInSnapshot.add(key);
         if (pcRef.current?.remoteDescription) {
           await pcRef.current.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
@@ -327,9 +274,10 @@ export default function LiveInterviewRoom({
 
     return () => {
       unsubOffer();
+      unsubRestartAns();
       unsubCands();
     };
-  }, [roomKey]);
+  }, [roomKey, ensurePeerConnection, createAndSendAnswer]);
 
   useEffect(() => {
     if (!camOn || session.status === 'ended') {
@@ -348,7 +296,7 @@ export default function LiveInterviewRoom({
       }
       const canvas = captureCanvasRef.current;
       canvas.width = 480;
-      canvas.height = 360;
+      canvas.height = 540;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
       ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
@@ -413,33 +361,13 @@ export default function LiveInterviewRoom({
         interviewerSpeaking: Boolean(val.interviewerSpeaking),
       });
 
-      if (
-        val.status === 'live' &&
-        val.spokenPrompt &&
-        val.spokenId &&
-        String(val.spokenId).startsWith('adm_') &&
-        !seenAdminSpokenIdsRef.current.has(val.spokenId)
-      ) {
-        seenAdminSpokenIdsRef.current.add(val.spokenId);
-        enqueueAdminSpeech(val.spokenPrompt);
-      }
-
       if (val.status === 'ended') {
         cleanupPeer();
-        speechQueueRef.current = [];
-        speakingOutRef.current = false;
-        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-          try {
-            window.speechSynthesis.cancel();
-          } catch {
-            // ignore
-          }
-        }
       }
     });
 
     return () => unsub();
-  }, [roomKey]);
+  }, [roomKey, cleanupPeer]);
 
   useEffect(() => {
     if (session.status !== 'live') return;
@@ -493,7 +421,7 @@ export default function LiveInterviewRoom({
         </button>
       </div>
 
-      <div className="flex-1 relative bg-gradient-to-b from-slate-900 via-blue-950 to-slate-950 flex flex-col items-center justify-center p-4 overflow-hidden">
+      <div className="flex-1 relative bg-gradient-to-b from-slate-900 via-blue-950 to-slate-950 flex flex-col items-center justify-center p-4 overflow-y-auto">
         {session.status === 'ended' ? (
           <div className="max-w-md w-full bg-slate-900 border border-slate-700 rounded-3xl p-6 text-center space-y-4">
             <CheckCircle2 className="w-12 h-12 text-emerald-400 mx-auto" />
@@ -510,8 +438,8 @@ export default function LiveInterviewRoom({
             </button>
           </div>
         ) : (
-          <div className="w-full max-w-5xl flex flex-col md:flex-row items-center justify-center gap-5">
-            <div className="w-full md:w-80 lg:w-96 aspect-video md:aspect-[4/3] rounded-3xl bg-slate-900/90 border border-blue-400/25 shadow-2xl flex flex-col items-center justify-center p-5 text-center shrink-0">
+          <div className="w-full max-w-6xl flex flex-col md:flex-row items-stretch justify-center gap-5">
+            <div className="w-full md:w-80 lg:w-96 min-h-[220px] md:h-[72vh] md:max-h-[82vh] rounded-3xl bg-slate-900/90 border border-blue-400/25 shadow-2xl flex flex-col items-center justify-center p-5 text-center shrink-0">
               <div
                 className={`w-20 h-20 rounded-full bg-blue-900 border-4 flex items-center justify-center transition ${
                   session.interviewerSpeaking ? 'border-emerald-400 scale-105' : 'border-blue-400/40'
@@ -533,7 +461,7 @@ export default function LiveInterviewRoom({
               )}
             </div>
 
-            <div className="w-full max-w-sm sm:max-w-md md:flex-1 aspect-video max-h-[68vh] rounded-3xl bg-slate-800 border-2 border-white/30 overflow-hidden shadow-2xl relative flex items-center justify-center">
+            <div className="w-full md:flex-1 min-h-[340px] sm:min-h-[420px] md:h-[72vh] md:max-h-[82vh] rounded-3xl bg-slate-800 border-2 border-white/30 overflow-hidden shadow-2xl relative flex items-center justify-center">
               <video
                 ref={localVideoRef}
                 autoPlay
