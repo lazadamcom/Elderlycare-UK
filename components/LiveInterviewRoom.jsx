@@ -138,6 +138,7 @@ export default function LiveInterviewRoom({
   const captureCanvasRef = useRef(null);
   const streamRef = useRef(null);
   const recognitionRef = useRef(null);
+  const applicantCursorRef = useRef('');
   const seenSpokenIdsRef = useRef(new Set());
   const voiceQueueRef = useRef(null);
 
@@ -190,6 +191,7 @@ export default function LiveInterviewRoom({
       }
       if (recognitionRef.current) {
         try {
+          recognitionRef.current.onend = null;
           recognitionRef.current.stop();
         } catch {
           // ignore
@@ -251,6 +253,7 @@ export default function LiveInterviewRoom({
     if (!SpeechRecognition) return;
 
     if (micOn && session.status !== 'ended') {
+      applicantCursorRef.current = '';
       const startContinuousRec = () => {
         try {
           const rec = new SpeechRecognition();
@@ -260,16 +263,47 @@ export default function LiveInterviewRoom({
           recognitionRef.current = rec;
 
           rec.onresult = (event) => {
-            let spoken = '';
-            for (let i = event.resultIndex; i < event.results.length; i++) {
-              spoken += `${event.results[i][0]?.transcript || ''} `;
+            let fullTranscript = '';
+            let latestFinalChunk = '';
+
+            for (let i = 0; i < event.results.length; i++) {
+              const res = event.results[i];
+              const part = res[0]?.transcript || '';
+              fullTranscript += `${part} `;
+              if (res.isFinal && i >= event.resultIndex) {
+                latestFinalChunk += `${part} `;
+              }
             }
-            const clean = spoken.trim();
-            if (!clean) return;
-            setLiveTranscript(clean);
+
+            const cleanFull = fullTranscript.trim();
+            if (cleanFull) {
+              setLiveTranscript(cleanFull);
+              update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
+                speaking: true,
+                transcript: cleanFull,
+                updatedAt: Date.now(),
+              }).catch(() => {});
+            }
+
+            const candidate = latestFinalChunk.trim();
+            if (!candidate) return;
+
+            const prev = applicantCursorRef.current;
+            const delta =
+              candidate === prev
+                ? ''
+                : prev && candidate.startsWith(prev)
+                  ? candidate.slice(prev.length).trim()
+                  : candidate;
+
+            if (!delta) return;
+            applicantCursorRef.current = candidate;
+
             update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
               speaking: true,
-              transcript: clean,
+              transcript: cleanFull || delta,
+              spokenPrompt: delta,
+              spokenId: `app_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
               updatedAt: Date.now(),
             }).catch(() => {});
           };
@@ -298,6 +332,7 @@ export default function LiveInterviewRoom({
       } catch {
         // ignore
       }
+      applicantCursorRef.current = '';
       update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
         speaking: false,
         updatedAt: Date.now(),
