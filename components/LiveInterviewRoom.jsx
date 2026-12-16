@@ -23,6 +23,26 @@ function getRoomKey({ applicantEmail, applicationId, applicantName }) {
   return raw.replace(/[^a-z0-9]/g, '_');
 }
 
+function pickBritishFemaleVoice() {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+  const voices = window.speechSynthesis.getVoices() || [];
+  if (!voices.length) return null;
+
+  const ukVoices = voices.filter((v) => /en[-_]GB/i.test(v.lang));
+  const femaleHints =
+    /female|woman|libby|sonia|hazel|kate|serena|martha|victoria|fiona|emily|charlotte|chloe/i;
+  const maleHints = /\bdaniel\b|\boliver\b|\barthur\b|\bryan\b|\bgeorge\b|\bthomas\b|\bmale\b/i;
+
+  return (
+    ukVoices.find((v) => femaleHints.test(v.name)) ||
+    ukVoices.find((v) => !maleHints.test(v.name)) ||
+    ukVoices[0] ||
+    voices.find((v) => /^en[-_]/i.test(v.lang) && femaleHints.test(v.name)) ||
+    voices.find((v) => /^en/i.test(v.lang)) ||
+    voices[0]
+  );
+}
+
 export default function LiveInterviewRoom({
   applicantEmail,
   applicantName,
@@ -52,6 +72,9 @@ export default function LiveInterviewRoom({
   const pcRef = useRef(null);
   const pendingCandidatesRef = useRef([]);
   const handledOfferSdpRef = useRef('');
+  const seenAdminSpokenIdsRef = useRef(new Set());
+  const speechQueueRef = useRef([]);
+  const speakingOutRef = useRef(false);
 
   const unlockAudioOutput = () => {
     if (remoteAudioRef.current) {
@@ -61,6 +84,69 @@ export default function LiveInterviewRoom({
         remoteAudioRef.current.play().catch(() => {});
       }
     }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.getVoices();
+      if (window.speechSynthesis.paused) {
+        try {
+          window.speechSynthesis.resume();
+        } catch {
+          // ignore
+        }
+      }
+      if (!speakingOutRef.current && speechQueueRef.current.length > 0) {
+        drainSpeechQueue();
+      }
+    }
+  };
+
+  const drainSpeechQueue = () => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      speakingOutRef.current = false;
+      return;
+    }
+    if (speakingOutRef.current || speechQueueRef.current.length === 0) return;
+
+    const line = speechQueueRef.current.shift();
+    if (!line) {
+      drainSpeechQueue();
+      return;
+    }
+
+    speakingOutRef.current = true;
+    const utterance = new SpeechSynthesisUtterance(line);
+    const ukFemale = pickBritishFemaleVoice();
+    if (ukFemale) {
+      utterance.voice = ukFemale;
+      utterance.lang = ukFemale.lang || 'en-GB';
+    } else {
+      utterance.lang = 'en-GB';
+    }
+    utterance.rate = 0.98;
+    utterance.pitch = 1.06;
+
+    const done = () => {
+      speakingOutRef.current = false;
+      drainSpeechQueue();
+    };
+
+    utterance.onend = done;
+    utterance.onerror = done;
+
+    try {
+      if (window.speechSynthesis.paused) {
+        window.speechSynthesis.resume();
+      }
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      done();
+    }
+  };
+
+  const enqueueAdminSpeech = (text) => {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    speechQueueRef.current.push(clean);
+    drainSpeechQueue();
   };
 
   const cleanupPeer = () => {
@@ -115,6 +201,13 @@ export default function LiveInterviewRoom({
   };
 
   useEffect(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.getVoices();
+      window.speechSynthesis.onvoiceschanged = () => {
+        window.speechSynthesis.getVoices();
+      };
+    }
+
     let active = true;
 
     async function startMedia() {
@@ -169,6 +262,15 @@ export default function LiveInterviewRoom({
     return () => {
       active = false;
       cleanupPeer();
+      speechQueueRef.current = [];
+      speakingOutRef.current = false;
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // ignore
+        }
+      }
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
@@ -311,8 +413,28 @@ export default function LiveInterviewRoom({
         interviewerSpeaking: Boolean(val.interviewerSpeaking),
       });
 
+      if (
+        val.status === 'live' &&
+        val.spokenPrompt &&
+        val.spokenId &&
+        String(val.spokenId).startsWith('adm_') &&
+        !seenAdminSpokenIdsRef.current.has(val.spokenId)
+      ) {
+        seenAdminSpokenIdsRef.current.add(val.spokenId);
+        enqueueAdminSpeech(val.spokenPrompt);
+      }
+
       if (val.status === 'ended') {
         cleanupPeer();
+        speechQueueRef.current = [];
+        speakingOutRef.current = false;
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          try {
+            window.speechSynthesis.cancel();
+          } catch {
+            // ignore
+          }
+        }
       }
     });
 
