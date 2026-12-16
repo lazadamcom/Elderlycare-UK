@@ -22,22 +22,27 @@ function getRoomKey({ applicantEmail, applicationId, applicantName }) {
   return raw.replace(/[^a-z0-9]/g, '_');
 }
 
-function createBritishVoiceQueue(onSpeakingChange) {
+function pickBritishFemaleVoice() {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+  const voices = window.speechSynthesis.getVoices() || [];
+  const ukVoices = voices.filter((v) => /en-GB|en_GB/i.test(v.lang));
+  const femaleHints =
+    /female|woman|libby|sonia|hazel|kate|serena|martha|victoria|fiona|emily|charlotte|chloe/i;
+  const maleHints = /\bdaniel\b|\boliver\b|\barthur\b|\bryan\b|\bgeorge\b|\bthomas\b|\bmale\b/i;
+
+  return (
+    ukVoices.find((v) => femaleHints.test(v.name)) ||
+    ukVoices.find((v) => !maleHints.test(v.name)) ||
+    ukVoices[0] ||
+    voices.find((v) => femaleHints.test(v.name)) ||
+    voices.find((v) => /^en/i.test(v.lang)) ||
+    null
+  );
+}
+
+function createBritishFemaleQueue(onSpeakingChange) {
   const queue = [];
   let isPlaying = false;
-
-  const pickBritishVoice = () => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
-    const voices = window.speechSynthesis.getVoices() || [];
-    return (
-      voices.find((v) => /en-GB|en_GB/i.test(v.lang)) ||
-      voices.find((v) =>
-        /british|uk|daniel|oliver|arthur|hazel|kate|libby|sonia|ryan/i.test(v.name)
-      ) ||
-      voices.find((v) => /^en/i.test(v.lang)) ||
-      null
-    );
-  };
 
   const drain = () => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
@@ -57,15 +62,15 @@ function createBritishVoiceQueue(onSpeakingChange) {
     onSpeakingChange?.(true);
 
     const utterance = new SpeechSynthesisUtterance(nextText);
-    const ukVoice = pickBritishVoice();
-    if (ukVoice) {
-      utterance.voice = ukVoice;
-      utterance.lang = ukVoice.lang || 'en-GB';
+    const ukFemale = pickBritishFemaleVoice();
+    if (ukFemale) {
+      utterance.voice = ukFemale;
+      utterance.lang = ukFemale.lang || 'en-GB';
     } else {
       utterance.lang = 'en-GB';
     }
-    utterance.rate = 1.02;
-    utterance.pitch = 1.02;
+    utterance.rate = 0.98;
+    utterance.pitch = 1.08;
 
     utterance.onend = () => {
       isPlaying = false;
@@ -138,15 +143,38 @@ export default function LiveInterviewRoom({
   const captureCanvasRef = useRef(null);
   const streamRef = useRef(null);
   const recognitionRef = useRef(null);
-  const applicantCursorRef = useRef('');
+  const latestUtteranceRef = useRef('');
+  const lastSentUtteranceRef = useRef('');
+  const flushTimerRef = useRef(null);
   const seenSpokenIdsRef = useRef(new Set());
   const voiceQueueRef = useRef(null);
 
   if (!voiceQueueRef.current) {
-    voiceQueueRef.current = createBritishVoiceQueue((speaking) => {
+    voiceQueueRef.current = createBritishFemaleQueue((speaking) => {
       setIsInterviewerSpeaking(speaking);
     });
   }
+
+  const flushApplicantPhrase = () => {
+    const clean = String(latestUtteranceRef.current || '').trim();
+    if (!clean || clean === lastSentUtteranceRef.current) return;
+    lastSentUtteranceRef.current = clean;
+
+    update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
+      speaking: true,
+      transcript: clean,
+      spokenPrompt: clean,
+      spokenId: `app_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      updatedAt: Date.now(),
+    }).catch(() => {});
+  };
+
+  const scheduleApplicantFlush = (delayMs = 750) => {
+    if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
+    flushTimerRef.current = setTimeout(() => {
+      flushApplicantPhrase();
+    }, delayMs);
+  };
 
   useEffect(() => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -185,6 +213,7 @@ export default function LiveInterviewRoom({
 
     return () => {
       active = false;
+      if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
       voiceQueueRef.current?.stop();
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
@@ -200,7 +229,6 @@ export default function LiveInterviewRoom({
     };
   }, []);
 
-  // Stream live video snapshot to Firebase so the admin sees the applicant's live video
   useEffect(() => {
     if (!camOn || session.status === 'ended') {
       update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
@@ -253,7 +281,8 @@ export default function LiveInterviewRoom({
     if (!SpeechRecognition) return;
 
     if (micOn && session.status !== 'ended') {
-      applicantCursorRef.current = '';
+      latestUtteranceRef.current = '';
+      lastSentUtteranceRef.current = '';
       const startContinuousRec = () => {
         try {
           const rec = new SpeechRecognition();
@@ -264,51 +293,31 @@ export default function LiveInterviewRoom({
 
           rec.onresult = (event) => {
             let fullTranscript = '';
-            let latestFinalChunk = '';
+            let hasFinal = false;
 
             for (let i = 0; i < event.results.length; i++) {
               const res = event.results[i];
-              const part = res[0]?.transcript || '';
-              fullTranscript += `${part} `;
-              if (res.isFinal && i >= event.resultIndex) {
-                latestFinalChunk += `${part} `;
-              }
+              fullTranscript += `${res[0]?.transcript || ''} `;
+              if (res.isFinal) hasFinal = true;
             }
 
             const cleanFull = fullTranscript.trim();
-            if (cleanFull) {
-              setLiveTranscript(cleanFull);
-              update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
-                speaking: true,
-                transcript: cleanFull,
-                updatedAt: Date.now(),
-              }).catch(() => {});
-            }
+            if (!cleanFull) return;
 
-            const candidate = latestFinalChunk.trim();
-            if (!candidate) return;
-
-            const prev = applicantCursorRef.current;
-            const delta =
-              candidate === prev
-                ? ''
-                : prev && candidate.startsWith(prev)
-                  ? candidate.slice(prev.length).trim()
-                  : candidate;
-
-            if (!delta) return;
-            applicantCursorRef.current = candidate;
+            setLiveTranscript(cleanFull);
+            latestUtteranceRef.current = cleanFull;
 
             update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
               speaking: true,
-              transcript: cleanFull || delta,
-              spokenPrompt: delta,
-              spokenId: `app_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              transcript: cleanFull,
               updatedAt: Date.now(),
             }).catch(() => {});
+
+            scheduleApplicantFlush(hasFinal ? 250 : 800);
           };
 
           rec.onend = () => {
+            flushApplicantPhrase();
             if (micOn && session.status !== 'ended') {
               try {
                 rec.start();
@@ -320,19 +329,22 @@ export default function LiveInterviewRoom({
 
           rec.start();
         } catch {
-          // ignore if already started
+          // ignore
         }
       };
 
       startContinuousRec();
-    } else if (recognitionRef.current) {
-      try {
-        recognitionRef.current.onend = null;
-        recognitionRef.current.stop();
-      } catch {
-        // ignore
+    } else {
+      if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
+      flushApplicantPhrase();
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.onend = null;
+          recognitionRef.current.stop();
+        } catch {
+          // ignore
+        }
       }
-      applicantCursorRef.current = '';
       update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
         speaking: false,
         updatedAt: Date.now(),
@@ -405,7 +417,6 @@ export default function LiveInterviewRoom({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950 text-white flex flex-col">
-      {/* Top Call Bar */}
       <div className="px-4 sm:px-6 py-3.5 bg-slate-900/95 border-b border-slate-800 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <span
@@ -440,7 +451,6 @@ export default function LiveInterviewRoom({
         </button>
       </div>
 
-      {/* Main Video Call Stage */}
       <div className="flex-1 relative bg-gradient-to-b from-slate-900 via-blue-950 to-slate-950 flex flex-col items-center justify-center p-4 overflow-hidden">
         {session.status === 'ended' ? (
           <div className="max-w-md w-full bg-slate-900 border border-slate-700 rounded-3xl p-6 text-center space-y-4">
@@ -459,7 +469,6 @@ export default function LiveInterviewRoom({
           </div>
         ) : (
           <div className="w-full max-w-4xl flex flex-col md:flex-row items-center justify-center gap-4">
-            {/* Interviewer Stage (Clara Bennett / Elderlycare UK · Recruitment Panel unobstructed) */}
             <div className="w-full md:flex-1 aspect-video max-h-[62vh] rounded-3xl bg-slate-900/90 border border-blue-400/25 shadow-2xl flex flex-col items-center justify-center p-6 text-center">
               <div
                 className={`w-24 h-24 sm:w-28 sm:h-28 rounded-full bg-blue-900 border-4 flex items-center justify-center transition ${
@@ -482,7 +491,6 @@ export default function LiveInterviewRoom({
               )}
             </div>
 
-            {/* Applicant Camera Frame positioned cleanly beside/outside the interviewer card */}
             <div className="w-44 h-36 sm:w-52 sm:h-40 md:w-56 md:h-44 rounded-2xl bg-slate-800 border-2 border-white/25 overflow-hidden shadow-xl relative flex items-center justify-center shrink-0">
               <video
                 ref={localVideoRef}
@@ -515,7 +523,6 @@ export default function LiveInterviewRoom({
         )}
       </div>
 
-      {/* Bottom Video Call Controls (Mic, Camera, Hang Up) */}
       {session.status !== 'ended' && (
         <div className="px-4 py-4 bg-slate-900 border-t border-slate-800 flex items-center justify-center gap-4">
           <button
