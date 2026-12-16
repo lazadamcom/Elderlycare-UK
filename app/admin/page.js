@@ -133,6 +133,25 @@ export default function AdminPage() {
     }
   };
 
+  const renegotiateAdminOffer = async (roomKey) => {
+    const targetKey = roomKey || activeRoomKeyRef.current;
+    const pc = adminPcRef.current;
+    if (!targetKey || !pc) return;
+
+    handledAnswerSdpRef.current = '';
+    await update(ref(db, `liveInterviews/${targetKey}/webrtc`), {
+      applicantAnswer: null,
+    }).catch(() => {});
+
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await set(ref(db, `liveInterviews/${targetKey}/webrtc/adminOffer`), {
+      type: offer.type,
+      sdp: offer.sdp,
+      createdAt: Date.now(),
+    });
+  };
+
   const startAdminWebRtcForRoom = async (roomKey) => {
     cleanupAdminRtc();
     if (typeof window === 'undefined' || !window.RTCPeerConnection) return;
@@ -147,7 +166,7 @@ export default function AdminPage() {
     const pc = new RTCPeerConnection(RTC_CONFIG);
     adminPcRef.current = pc;
 
-    pc.addTransceiver('audio', { direction: 'recvonly' });
+    pc.addTransceiver('audio', { direction: 'sendrecv' });
     pc.addTransceiver('video', { direction: 'recvonly' });
 
     pc.ontrack = (event) => {
@@ -310,7 +329,6 @@ export default function AdminPage() {
     utterance.onerror = finishLine;
 
     try {
-      window.speechSynthesis.cancel();
       window.speechSynthesis.speak(utterance);
     } catch {
       finishLine();
@@ -603,11 +621,25 @@ export default function AdminPage() {
     ) {
       try {
         if (!adminStreamRef.current) {
-          const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-          adminStreamRef.current = micStream;
-          micStream.getAudioTracks().forEach((track) => {
-            adminPcRef.current?.addTrack(track, micStream);
+          const micStream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
           });
+          adminStreamRef.current = micStream;
+          const audioTransceiver = adminPcRef.current
+            .getTransceivers()
+            .find((t) => t.receiver?.track?.kind === 'audio');
+          const audioTrack = micStream.getAudioTracks()[0];
+          if (audioTransceiver && audioTrack) {
+            await audioTransceiver.sender.replaceTrack(audioTrack);
+            audioTransceiver.direction = 'sendrecv';
+          } else if (audioTrack) {
+            adminPcRef.current.addTrack(audioTrack, micStream);
+          }
+          await renegotiateAdminOffer(roomKey);
         } else {
           adminStreamRef.current.getAudioTracks().forEach((t) => {
             t.enabled = true;
