@@ -332,6 +332,7 @@ function PortalContent() {
 
   const [bellOpen, setBellOpen] = useState(false);
   const [chatItems, setChatItems] = useState([]);
+  const [portalLogs, setPortalLogs] = useState([]);
   const [lastReadAt, setLastReadAt] = useState(0);
 
   const applicantFullName =
@@ -557,7 +558,11 @@ function PortalContent() {
   }, [user]);
 
   useEffect(() => {
-    if (!user?.email) return;
+    if (!user?.email) {
+      setPortalLogs([]);
+      setChatItems([]);
+      return;
+    }
     const threadKey = sanitizeKey(user.email);
 
     try {
@@ -566,6 +571,19 @@ function PortalContent() {
     } catch {
       // ignore
     }
+
+    const notifLogRef = ref(db, `emailNotifications/${threadKey}`);
+    const unsubNotifLogs = onValue(notifLogRef, (snap) => {
+      const val = snap.val() || {};
+      const list = Object.entries(val).map(([id, item]) => ({
+        id,
+        source: 'Portal Update',
+        title: item.title || 'Portal Update',
+        body: item.body || '',
+        createdAt: Number(item.createdAt || 0),
+      }));
+      setPortalLogs(list);
+    });
 
     const chatRef = ref(db, `supportChats/${threadKey}/messages`);
     const unsubChat = onValue(chatRef, (snap) => {
@@ -577,13 +595,14 @@ function PortalContent() {
           source: 'Live Chat',
           title: 'Support Reply',
           body: m.text || m.fileName || 'Attachment',
-          createdAt: m.createdAt || 0,
+          createdAt: Number(m.createdAt || 0),
         }))
         .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
       setChatItems(list);
     });
 
     return () => {
+      unsubNotifLogs();
       unsubChat();
     };
   }, [user]);
@@ -608,20 +627,39 @@ function PortalContent() {
       source: 'Portal Update',
       title: 'Application Status',
       body: 'Application Received – Live Check Completed.',
-      createdAt: application?.cosWindowIssuedAt || 1,
+      createdAt: Number(application?.cosWindowIssuedAt || 1),
     },
+    ...(scheduledStartLabel
+      ? [
+          {
+            id: `portal_interview_time_${scheduledStartLabel}`,
+            source: 'Portal Update',
+            title: 'Interview Start Time',
+            body: `Your interview with Daniel Williams is scheduled for ${scheduledStartLabel}.`,
+            createdAt: Number(
+              interviewRoomData?.updatedAt || application?.cosWindowIssuedAt || 1
+            ) + 50,
+          },
+        ]
+      : []),
     {
       id: 'portal_cos_window',
       source: 'Portal Update',
-      title: 'CoS €120 Processing Fee',
+      title: interviewCompleted ? 'CoS €120 Processing Fee' : 'Interview Schedule Notice',
       body: interviewCompleted
         ? 'Interview completed. Complete your €120 Certificate of Sponsorship fee within the 48-hour payment window.'
         : 'Your interview time will be communicated to you shortly via your registered email (within 24 hours after application).',
-      createdAt: (application?.cosWindowIssuedAt || 1) + 100,
+      createdAt:
+        Number(
+          interviewRoomData?.endedAt ||
+            interviewRoomData?.updatedAt ||
+            application?.cosWindowIssuedAt ||
+            1
+        ) + 100,
     },
   ];
 
-  const allNotifications = [...portalUpdateItems, ...chatItems].sort(
+  const allNotifications = [...portalUpdateItems, ...portalLogs, ...chatItems].sort(
     (a, b) => (b.createdAt || 0) - (a.createdAt || 0)
   );
   const unreadCount = allNotifications.filter((n) => (n.createdAt || 0) > lastReadAt).length;
@@ -1993,15 +2031,6 @@ function PortalContent() {
           <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
-              onClick={() => setInterviewOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-extrabold transition whitespace-nowrap"
-            >
-              <Video className="w-4 h-4 shrink-0" />
-              <span>Interview</span>
-            </button>
-
-            <button
-              type="button"
               onClick={handleToggleBell}
               aria-label="Notifications"
               className="relative inline-flex items-center justify-center w-11 h-11 rounded-xl bg-white/15 hover:bg-white/25 text-white transition"
@@ -2224,7 +2253,7 @@ function PortalContent() {
             <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 sm:p-7 space-y-5 min-w-0">
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-4 border-b border-slate-100">
                 <div className="space-y-2 min-w-0">
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 text-amber-950 text-sm font-bold">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 text-amber-950 text-sm font-bold whitespace-nowrap shrink-0">
                     <ShieldCheck className="w-4 h-4 shrink-0" />
                     <span>Sponsorship Compliance Requirement</span>
                   </span>
