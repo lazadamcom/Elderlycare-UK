@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { ref, onValue, set, update, push } from 'firebase/database';
 import { db } from '@/lib/firebase';
+import { getRtcConfig } from '@/lib/rtcConfig';
 import {
   Video,
   VideoOff,
@@ -14,13 +15,6 @@ import {
   Radio,
   CheckCircle2,
 } from 'lucide-react';
-
-const RTC_CONFIG = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-  ],
-};
 
 function getRoomKey({ applicantEmail, applicationId, applicantName }) {
   const raw = String(applicantEmail || applicationId || applicantName || 'applicant')
@@ -84,10 +78,11 @@ export default function LiveInterviewRoom({
     }
   };
 
-  const ensurePeerConnection = (mediaStream) => {
+  const ensurePeerConnection = async (mediaStream) => {
     if (pcRef.current) return pcRef.current;
 
-    const pc = new RTCPeerConnection(RTC_CONFIG);
+    const rtcConfig = await getRtcConfig();
+    const pc = new RTCPeerConnection(rtcConfig);
     pcRef.current = pc;
 
     const activeStream = mediaStream || streamRef.current;
@@ -189,7 +184,7 @@ export default function LiveInterviewRoom({
       handledOfferSdpRef.current = offer.sdp;
 
       try {
-        const pc = ensurePeerConnection(streamRef.current);
+        const pc = await ensurePeerConnection(streamRef.current);
         await pc.setRemoteDescription(new RTCSessionDescription(offer));
 
         for (const cand of pendingCandidatesRef.current) {
