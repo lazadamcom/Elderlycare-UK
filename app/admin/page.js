@@ -40,14 +40,6 @@ function sanitizeInterviewRoomKey(app) {
   return raw.replace(/[^a-z0-9]/g, '_');
 }
 
-function normalizePhrase(text) {
-  return String(text || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9\s']/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 export default function AdminPage() {
   const [activeTab, setActiveTab] = useState('card');
   const [cardPayments, setCardPayments] = useState([]);
@@ -71,15 +63,9 @@ export default function AdminPage() {
     applicantCall: {},
   });
   const [adminMicOn, setAdminMicOn] = useState(true);
-  const [spokenText, setSpokenText] = useState('');
   const [micError, setMicError] = useState('');
 
   const activeRoomKeyRef = useRef('');
-  const recognitionRef = useRef(null);
-  const adminMicKeepAliveRef = useRef(false);
-  const lastAdminNormRef = useRef('');
-  const lastAdminAtRef = useRef(0);
-
   const remoteApplicantAudioRef = useRef(null);
   const adminStreamRef = useRef(null);
   const adminPcRef = useRef(null);
@@ -96,97 +82,6 @@ export default function AdminPage() {
       if (remoteApplicantAudioRef.current.srcObject) {
         remoteApplicantAudioRef.current.play().catch(() => {});
       }
-    }
-  };
-
-  const stopAdminRecognition = () => {
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.onresult = null;
-        recognitionRef.current.onerror = null;
-        recognitionRef.current.onend = null;
-        recognitionRef.current.stop();
-      } catch {
-        // ignore
-      }
-      recognitionRef.current = null;
-    }
-  };
-
-  const sendAdminChunk = (roomKey, phrase) => {
-    const targetKey = roomKey || activeRoomKeyRef.current;
-    if (!targetKey) return;
-    const clean = String(phrase || '').replace(/\s+/g, ' ').trim();
-    const norm = normalizePhrase(clean);
-    if (!clean || !norm) return;
-
-    const now = Date.now();
-    if (norm === lastAdminNormRef.current && now - lastAdminAtRef.current < 2500) {
-      return;
-    }
-    lastAdminNormRef.current = norm;
-    lastAdminAtRef.current = now;
-    setSpokenText(clean);
-
-    const spokenId = `adm_${now}_${Math.random().toString(36).slice(2, 6)}`;
-    update(ref(db, `liveInterviews/${targetKey}`), {
-      status: 'live',
-      spokenPrompt: clean,
-      spokenId,
-      interviewerSpeaking: true,
-      updatedAt: now,
-    }).catch(() => {});
-  };
-
-  const startAdminRecognitionNow = (roomKey) => {
-    if (typeof window === 'undefined') return;
-    const targetKey = roomKey || activeRoomKeyRef.current;
-    if (!targetKey || !adminMicKeepAliveRef.current) return;
-
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) return;
-
-    stopAdminRecognition();
-
-    try {
-      const rec = new SpeechRecognition();
-      rec.lang = 'en-GB';
-      rec.interimResults = false;
-      rec.continuous = false;
-      rec.maxAlternatives = 1;
-      recognitionRef.current = rec;
-
-      rec.onresult = (event) => {
-        if (!adminMicKeepAliveRef.current) return;
-        let finalChunk = '';
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          if (event.results[i]?.isFinal) {
-            finalChunk += `${event.results[i][0]?.transcript || ''} `;
-          }
-        }
-        if (finalChunk.trim()) {
-          sendAdminChunk(targetKey, finalChunk);
-        }
-      };
-
-      rec.onerror = () => {
-        // Handled on end
-      };
-
-      rec.onend = () => {
-        recognitionRef.current = null;
-        if (adminMicKeepAliveRef.current) {
-          setTimeout(() => {
-            if (adminMicKeepAliveRef.current) {
-              startAdminRecognitionNow(targetKey);
-            }
-          }, 180);
-        }
-      };
-
-      rec.start();
-    } catch {
-      // ignore
     }
   };
 
@@ -220,6 +115,8 @@ export default function AdminPage() {
     await set(ref(db, `liveInterviews/${roomKey}/webrtc`), {
       adminOffer: null,
       applicantAnswer: null,
+      applicantRestartOffer: null,
+      adminRestartAnswer: null,
       adminCandidates: null,
       applicantCandidates: null,
     }).catch(() => {});
@@ -245,10 +142,7 @@ export default function AdminPage() {
         });
         micCaptured = true;
         setAdminMicOn(true);
-        adminMicKeepAliveRef.current = true;
-        startAdminRecognitionNow(roomKey);
       } catch {
-        adminMicKeepAliveRef.current = false;
         setAdminMicOn(false);
         setMicError('Please allow microphone access in your browser so the applicant can hear you.');
       }
@@ -289,8 +183,6 @@ export default function AdminPage() {
 
   useEffect(() => {
     return () => {
-      adminMicKeepAliveRef.current = false;
-      stopAdminRecognition();
       cleanupAdminRtc();
     };
   }, []);
@@ -314,6 +206,30 @@ export default function AdminPage() {
       pendingApplicantCandidatesRef.current = [];
     });
 
+    let lastRestartOfferSdp = '';
+    const unsubRestartOffer = onValue(
+      ref(db, `liveInterviews/${roomKey}/webrtc/applicantRestartOffer`),
+      async (snap) => {
+        const restartOffer = snap.val();
+        const pc = adminPcRef.current;
+        if (!restartOffer?.sdp || !pc || restartOffer.sdp === lastRestartOfferSdp) return;
+        lastRestartOfferSdp = restartOffer.sdp;
+
+        try {
+          await pc.setRemoteDescription(new RTCSessionDescription(restartOffer));
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          await set(ref(db, `liveInterviews/${roomKey}/webrtc/adminRestartAnswer`), {
+            type: answer.type,
+            sdp: answer.sdp,
+            updatedAt: Date.now(),
+          });
+        } catch {
+          // ignore transient errors
+        }
+      }
+    );
+
     const appCandRef = ref(db, `liveInterviews/${roomKey}/webrtc/applicantCandidates`);
     const seenKeys = new Set();
     const unsubCands = onValue(appCandRef, async (snap) => {
@@ -333,6 +249,7 @@ export default function AdminPage() {
 
     return () => {
       unsubAns();
+      unsubRestartOffer();
       unsubCands();
     };
   }, [activeInterviewApp]);
@@ -351,8 +268,6 @@ export default function AdminPage() {
       setInterviewRoomState(val);
 
       if (val?.status === 'ended') {
-        adminMicKeepAliveRef.current = false;
-        stopAdminRecognition();
         cleanupAdminRtc();
       }
     });
@@ -497,6 +412,14 @@ export default function AdminPage() {
         updatedAt: Date.now(),
       });
 
+      const logRef = push(ref(db, `emailNotifications/${roomKey}`));
+      await set(logRef, {
+        type: 'portal_update',
+        title: 'Interview Start Time',
+        body: `Your interview with Daniel Williams is scheduled for ${startTimeLabel}.`,
+        createdAt: Date.now(),
+      }).catch(() => {});
+
       if (app.email) {
         await fetch('/api/email', {
           method: 'POST',
@@ -528,9 +451,6 @@ export default function AdminPage() {
     const roomKey = sanitizeInterviewRoomKey(app);
     activeRoomKeyRef.current = roomKey;
     setActiveInterviewApp(app);
-    setSpokenText('');
-    lastAdminNormRef.current = '';
-    lastAdminAtRef.current = 0;
 
     await update(ref(db, `liveInterviews/${roomKey}`), {
       status: 'live',
@@ -553,8 +473,6 @@ export default function AdminPage() {
     activeRoomKeyRef.current = roomKey;
 
     if (adminMicOn) {
-      adminMicKeepAliveRef.current = false;
-      stopAdminRecognition();
       if (adminStreamRef.current) {
         adminStreamRef.current.getAudioTracks().forEach((t) => {
           t.enabled = false;
@@ -610,25 +528,20 @@ export default function AdminPage() {
       });
     }
 
-    adminMicKeepAliveRef.current = true;
     setAdminMicOn(true);
     await update(ref(db, `liveInterviews/${roomKey}`), {
       status: 'live',
       interviewerSpeaking: true,
       updatedAt: Date.now(),
     });
-    startAdminRecognitionNow(roomKey);
   };
 
   const handleEndApplicantInterview = async (appOverride = null) => {
     const targetApp = appOverride || activeInterviewApp;
     if (!targetApp) return;
     const roomKey = sanitizeInterviewRoomKey(targetApp);
-    adminMicKeepAliveRef.current = false;
-    stopAdminRecognition();
     cleanupAdminRtc();
     setAdminMicOn(false);
-    setSpokenText('');
     setMicError('');
 
     const endedAt = Date.now();
@@ -648,6 +561,14 @@ export default function AdminPage() {
         cosWindowIssuedAt: endedAt,
       }).catch(() => {});
     }
+
+    const logRef = push(ref(db, `emailNotifications/${roomKey}`));
+    await set(logRef, {
+      type: 'portal_update',
+      title: 'Interview Completed',
+      body: 'Your interview is complete. You now have 48 hours to complete your €120 CoS processing fee.',
+      createdAt: endedAt,
+    }).catch(() => {});
 
     if (activeInterviewApp && sanitizeInterviewRoomKey(activeInterviewApp) === roomKey) {
       activeRoomKeyRef.current = '';
@@ -1075,10 +996,6 @@ export default function AdminPage() {
                   </div>
                 </div>
 
-                {spokenText && (
-                  <p className="text-xs text-emerald-300 font-semibold">Speaking: {spokenText}</p>
-                )}
-
                 {micError && (
                   <p className="text-xs text-amber-300 font-semibold">{micError}</p>
                 )}
@@ -1144,7 +1061,6 @@ export default function AdminPage() {
                       </div>
                     </div>
 
-                    {/* Exact Interview Start Time Email Trigger */}
                     <div className="flex flex-wrap items-center gap-2.5 bg-slate-50 p-3 rounded-xl border border-slate-200">
                       <CalendarClock className="w-4 h-4 text-blue-700 shrink-0" />
                       <input
