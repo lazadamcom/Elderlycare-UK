@@ -31,6 +31,13 @@ const ADMIN_TABS = [
   { id: 'chat', label: 'Chat', icon: MessageSquare },
 ];
 
+const RTC_CONFIG = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+  ],
+};
+
 function sanitizeInterviewRoomKey(app) {
   const raw = String(app?.email || app?.applicationId || app?.id || app?.fullName || 'applicant')
     .trim()
@@ -97,8 +104,77 @@ export default function AdminPage() {
   const lastHeardAtRef = useRef(0);
   const seenApplicantSpokenIdsRef = useRef(new Set());
 
+  const remoteApplicantAudioRef = useRef(null);
+  const adminStreamRef = useRef(null);
+  const adminPcRef = useRef(null);
+  const handledAnswerSdpRef = useRef('');
+
   const chatBoxRef = useRef(null);
   const chatFileInputRef = useRef(null);
+
+  const cleanupAdminRtc = () => {
+    handledAnswerSdpRef.current = '';
+    if (adminPcRef.current) {
+      try {
+        adminPcRef.current.ontrack = null;
+        adminPcRef.current.onicecandidate = null;
+        adminPcRef.current.close();
+      } catch {
+        // ignore
+      }
+      adminPcRef.current = null;
+    }
+    if (adminStreamRef.current) {
+      adminStreamRef.current.getTracks().forEach((t) => t.stop());
+      adminStreamRef.current = null;
+    }
+    if (remoteApplicantAudioRef.current) {
+      remoteApplicantAudioRef.current.srcObject = null;
+    }
+  };
+
+  const startAdminWebRtcForRoom = async (roomKey) => {
+    cleanupAdminRtc();
+    if (typeof window === 'undefined' || !window.RTCPeerConnection) return;
+
+    await set(ref(db, `liveInterviews/${roomKey}/webrtc`), {
+      adminOffer: null,
+      applicantAnswer: null,
+      adminCandidates: null,
+      applicantCandidates: null,
+    }).catch(() => {});
+
+    const pc = new RTCPeerConnection(RTC_CONFIG);
+    adminPcRef.current = pc;
+
+    pc.addTransceiver('audio', { direction: 'recvonly' });
+    pc.addTransceiver('video', { direction: 'recvonly' });
+
+    pc.ontrack = (event) => {
+      const [incomingStream] = event.streams || [];
+      if (remoteApplicantAudioRef.current && incomingStream) {
+        remoteApplicantAudioRef.current.srcObject = incomingStream;
+        remoteApplicantAudioRef.current.play().catch(() => {});
+      }
+    };
+
+    pc.onicecandidate = (event) => {
+      if (event.candidate) {
+        push(
+          ref(db, `liveInterviews/${roomKey}/webrtc/adminCandidates`),
+          event.candidate.toJSON()
+        ).catch(() => {});
+      }
+    };
+
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await set(ref(db, `liveInterviews/${roomKey}/webrtc/adminOffer`), {
+      type: offer.type,
+      sdp: offer.sdp,
+      createdAt: Date.now(),
+    });
+  };
 
   const stopAdminRecognition = () => {
     if (recognitionRef.current) {
@@ -279,8 +355,44 @@ export default function AdminPage() {
       adminMicKeepAliveRef.current = false;
       stopAdminRecognition();
       clearSpeechPlayback();
+      cleanupAdminRtc();
     };
   }, []);
+
+  useEffect(() => {
+    if (!activeInterviewApp) return;
+    const roomKey = sanitizeInterviewRoomKey(activeInterviewApp);
+
+    const ansRef = ref(db, `liveInterviews/${roomKey}/webrtc/applicantAnswer`);
+    const unsubAns = onValue(ansRef, async (snap) => {
+      const ans = snap.val();
+      const pc = adminPcRef.current;
+      if (!ans?.sdp || !pc || ans.sdp === handledAnswerSdpRef.current) return;
+      if (pc.signalingState !== 'have-local-offer') return;
+      handledAnswerSdpRef.current = ans.sdp;
+      await pc.setRemoteDescription(new RTCSessionDescription(ans)).catch(() => {});
+    });
+
+    const appCandRef = ref(db, `liveInterviews/${roomKey}/webrtc/applicantCandidates`);
+    const seenKeys = new Set();
+    const unsubCands = onValue(appCandRef, async (snap) => {
+      const val = snap.val() || {};
+      const pc = adminPcRef.current;
+      if (!pc) return;
+      for (const [key, cand] of Object.entries(val)) {
+        if (seenKeys.has(key) || !cand) continue;
+        seenKeys.add(key);
+        if (pc.remoteDescription) {
+          await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+        }
+      }
+    });
+
+    return () => {
+      unsubAns();
+      unsubCands();
+    };
+  }, [activeInterviewApp]);
 
   useEffect(() => {
     if (!activeInterviewApp) {
@@ -309,6 +421,7 @@ export default function AdminPage() {
 
       if (val?.status === 'ended') {
         clearSpeechPlayback();
+        cleanupAdminRtc();
       }
     });
     return () => unsub();
@@ -438,6 +551,7 @@ export default function AdminPage() {
     lastHeardNormRef.current = '';
     lastHeardAtRef.current = 0;
     seenApplicantSpokenIdsRef.current.clear();
+
     await update(ref(db, `liveInterviews/${roomKey}`), {
       status: 'live',
       interviewerName: 'Clara Bennett',
@@ -447,6 +561,8 @@ export default function AdminPage() {
       startedAt: Date.now(),
       endedAt: null,
     });
+
+    await startAdminWebRtcForRoom(roomKey);
   };
 
   const handleToggleAdminMic = async () => {
@@ -457,6 +573,11 @@ export default function AdminPage() {
     if (adminMicOn) {
       adminMicKeepAliveRef.current = false;
       stopAdminRecognition();
+      if (adminStreamRef.current) {
+        adminStreamRef.current.getAudioTracks().forEach((t) => {
+          t.enabled = false;
+        });
+      }
       setAdminMicOn(false);
       await update(ref(db, `liveInterviews/${roomKey}`), {
         interviewerSpeaking: false,
@@ -475,6 +596,28 @@ export default function AdminPage() {
       updatedAt: Date.now(),
     });
 
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.mediaDevices?.getUserMedia &&
+      adminPcRef.current
+    ) {
+      try {
+        if (!adminStreamRef.current) {
+          const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          adminStreamRef.current = micStream;
+          micStream.getAudioTracks().forEach((track) => {
+            adminPcRef.current?.addTrack(track, micStream);
+          });
+        } else {
+          adminStreamRef.current.getAudioTracks().forEach((t) => {
+            t.enabled = true;
+          });
+        }
+      } catch {
+        // ignore mic hardware errors
+      }
+    }
+
     startAdminRecognitionNow(roomKey);
   };
 
@@ -484,6 +627,7 @@ export default function AdminPage() {
     adminMicKeepAliveRef.current = false;
     stopAdminRecognition();
     clearSpeechPlayback();
+    cleanupAdminRtc();
     setAdminMicOn(false);
     await update(ref(db, `liveInterviews/${roomKey}`), {
       status: 'ended',
@@ -629,6 +773,8 @@ export default function AdminPage() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-950">
+      <audio ref={remoteApplicantAudioRef} autoPlay playsInline className="hidden" />
+
       <header className="bg-blue-950 text-white border-b border-blue-800">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -906,10 +1052,9 @@ export default function AdminPage() {
                   <div className="md:col-span-7 p-3.5 rounded-xl bg-slate-800 text-xs space-y-1">
                     <p className="font-bold text-blue-300">Live Voice Stream:</p>
                     <p className="text-white text-sm">
-                      {interviewRoomState?.applicantCall?.transcript ||
-                        (interviewRoomState?.applicantCall?.speaking
-                          ? 'Applicant speaking live...'
-                          : 'Live voice line open')}
+                      {interviewRoomState?.applicantCall?.speaking
+                        ? 'Applicant speaking live...'
+                        : 'Live voice line open'}
                     </p>
                   </div>
                 </div>
