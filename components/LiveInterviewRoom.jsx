@@ -55,7 +55,7 @@ export default function LiveInterviewRoom({
 
   const [session, setSession] = useState({
     status: 'waiting',
-    interviewerName: 'Clara Bennett',
+    interviewerName: 'Daniel Williams',
     interviewerTitle: 'Elderlycare UK · Recruitment Panel',
     interviewerSpeaking: false,
   });
@@ -218,7 +218,7 @@ export default function LiveInterviewRoom({
 
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: { ideal: 320 }, height: { ideal: 240 } },
+          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
           audio: {
             echoCancellation: true,
             noiseSuppression: true,
@@ -347,12 +347,12 @@ export default function LiveInterviewRoom({
         captureCanvasRef.current = document.createElement('canvas');
       }
       const canvas = captureCanvasRef.current;
-      canvas.width = 240;
-      canvas.height = 180;
+      canvas.width = 480;
+      canvas.height = 360;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
       ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.45);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.55);
       update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
         videoFrame: dataUrl,
         cameraActive: true,
@@ -408,7 +408,7 @@ export default function LiveInterviewRoom({
 
       setSession({
         status: val.status || 'waiting',
-        interviewerName: val.interviewerName || 'Clara Bennett',
+        interviewerName: val.interviewerName || 'Daniel Williams',
         interviewerTitle: val.interviewerTitle || 'Elderlycare UK · Recruitment Panel',
         interviewerSpeaking: Boolean(val.interviewerSpeaking),
       });
@@ -510,30 +510,30 @@ export default function LiveInterviewRoom({
             </button>
           </div>
         ) : (
-          <div className="w-full max-w-4xl flex flex-col md:flex-row items-center justify-center gap-4">
-            <div className="w-full md:flex-1 aspect-video max-h-[62vh] rounded-3xl bg-slate-900/90 border border-blue-400/25 shadow-2xl flex flex-col items-center justify-center p-6 text-center">
+          <div className="w-full max-w-5xl flex flex-col md:flex-row items-center justify-center gap-5">
+            <div className="w-full md:w-80 lg:w-96 aspect-video md:aspect-[4/3] rounded-3xl bg-slate-900/90 border border-blue-400/25 shadow-2xl flex flex-col items-center justify-center p-5 text-center shrink-0">
               <div
-                className={`w-24 h-24 sm:w-28 sm:h-28 rounded-full bg-blue-900 border-4 flex items-center justify-center transition ${
+                className={`w-20 h-20 rounded-full bg-blue-900 border-4 flex items-center justify-center transition ${
                   session.interviewerSpeaking ? 'border-emerald-400 scale-105' : 'border-blue-400/40'
                 }`}
               >
-                <UserCheck className="w-12 h-12 text-blue-100" />
+                <UserCheck className="w-10 h-10 text-blue-100" />
               </div>
 
-              <div className="mt-4 space-y-1">
-                <p className="text-lg sm:text-2xl font-extrabold">{session.interviewerName}</p>
-                <p className="text-xs sm:text-sm text-blue-200">{session.interviewerTitle}</p>
+              <div className="mt-3 space-y-1">
+                <p className="text-lg sm:text-xl font-extrabold">{session.interviewerName}</p>
+                <p className="text-xs text-blue-200">{session.interviewerTitle}</p>
               </div>
 
               {session.interviewerSpeaking && (
-                <div className="mt-4 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-xs font-bold">
+                <div className="mt-3 inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-xs font-bold">
                   <Volume2 className="w-4 h-4 animate-pulse" />
                   <span>Interviewer Speaking</span>
                 </div>
               )}
             </div>
 
-            <div className="w-44 h-36 sm:w-52 sm:h-40 md:w-56 md:h-44 rounded-2xl bg-slate-800 border-2 border-white/25 overflow-hidden shadow-xl relative flex items-center justify-center shrink-0">
+            <div className="w-full max-w-sm sm:max-w-md md:flex-1 aspect-video max-h-[68vh] rounded-3xl bg-slate-800 border-2 border-white/30 overflow-hidden shadow-2xl relative flex items-center justify-center">
               <video
                 ref={localVideoRef}
                 autoPlay
@@ -542,12 +542,12 @@ export default function LiveInterviewRoom({
                 className={`w-full h-full object-cover ${camOn ? 'block' : 'hidden'}`}
               />
               {!camOn && (
-                <div className="text-center px-2">
-                  <VideoOff className="w-6 h-6 text-slate-400 mx-auto mb-1" />
-                  <span className="text-[11px] font-bold text-slate-300">Camera Off</span>
+                <div className="text-center px-3">
+                  <VideoOff className="w-8 h-8 text-slate-400 mx-auto mb-1.5" />
+                  <span className="text-xs font-bold text-slate-300">Camera Off</span>
                 </div>
               )}
-              <span className="absolute bottom-1.5 left-2 px-2 py-0.5 rounded bg-black/65 text-[10px] font-bold">
+              <span className="absolute bottom-2 left-2.5 px-2.5 py-1 rounded-lg bg-black/70 text-xs font-bold">
                 You · {micOn ? 'Mic On' : 'Muted'}
               </span>
             </div>
