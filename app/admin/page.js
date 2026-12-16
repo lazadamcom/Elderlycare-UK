@@ -38,31 +38,90 @@ function sanitizeInterviewRoomKey(app) {
   return raw.replace(/[^a-z0-9]/g, '_');
 }
 
-function speakBritishLine(text, onDone) {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text) {
-    onDone?.();
-    return;
-  }
-  const utterance = new SpeechSynthesisUtterance(text);
-  const voices = window.speechSynthesis.getVoices() || [];
-  const ukVoice =
-    voices.find((v) => /en-GB|en_GB/i.test(v.lang)) ||
-    voices.find((v) =>
-      /british|uk|daniel|oliver|arthur|hazel|kate|libby|sonia|ryan/i.test(v.name)
-    ) ||
-    voices.find((v) => /^en/i.test(v.lang));
+function createVoiceQueue() {
+  const queue = [];
+  let active = false;
 
-  if (ukVoice) {
-    utterance.voice = ukVoice;
-    utterance.lang = ukVoice.lang || 'en-GB';
-  } else {
-    utterance.lang = 'en-GB';
+  const pickBritishVoice = () => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+    const voices = window.speechSynthesis.getVoices() || [];
+    return (
+      voices.find((v) => /en-GB|en_GB/i.test(v.lang)) ||
+      voices.find((v) =>
+        /british|uk|daniel|oliver|arthur|hazel|kate|libby|sonia|ryan/i.test(v.name)
+      ) ||
+      voices.find((v) => /^en/i.test(v.lang)) ||
+      null
+    );
+  };
+
+  const drain = () => {
+    if (
+      typeof window === 'undefined' ||
+      !('speechSynthesis' in window) ||
+      active ||
+      queue.length === 0
+    ) {
+      return;
+    }
+    const line = queue.shift();
+    if (!line) {
+      drain();
+      return;
+    }
+    active = true;
+    const utterance = new SpeechSynthesisUtterance(line);
+    const ukVoice = pickBritishVoice();
+    if (ukVoice) {
+      utterance.voice = ukVoice;
+      utterance.lang = ukVoice.lang || 'en-GB';
+    } else {
+      utterance.lang = 'en-GB';
+    }
+    utterance.rate = 1.03;
+    utterance.pitch = 1.02;
+    utterance.onend = () => {
+      active = false;
+      drain();
+    };
+    utterance.onerror = () => {
+      active = false;
+      drain();
+    };
+    window.speechSynthesis.speak(utterance);
+  };
+
+  return {
+    enqueue(text) {
+      const clean = String(text || '').trim();
+      if (!clean) return;
+      queue.push(clean);
+      drain();
+    },
+    clear() {
+      queue.length = 0;
+      active = false;
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // ignore
+        }
+      }
+    },
+  };
+}
+
+function extractNewSpeechDelta(fullText, prevFullText) {
+  const clean = String(fullText || '').trim();
+  const prev = String(prevFullText || '').trim();
+  if (!clean) return '';
+  if (!prev) return clean;
+  if (clean === prev) return '';
+  if (clean.startsWith(prev)) {
+    return clean.slice(prev.length).trim();
   }
-  utterance.rate = 1.02;
-  utterance.pitch = 1.02;
-  utterance.onend = () => onDone?.();
-  utterance.onerror = () => onDone?.();
-  window.speechSynthesis.speak(utterance);
+  return clean;
 }
 
 export default function AdminPage() {
@@ -88,7 +147,13 @@ export default function AdminPage() {
   const [spokenText, setSpokenText] = useState('');
   const recognitionRef = useRef(null);
   const adminMicKeepAliveRef = useRef(false);
-  const lastSpokenPhraseRef = useRef('');
+  const spokenCursorRef = useRef('');
+  const seenApplicantSpokenIdsRef = useRef(new Set());
+  const voiceQueueRef = useRef(null);
+
+  if (!voiceQueueRef.current) {
+    voiceQueueRef.current = createVoiceQueue();
+  }
 
   const chatBoxRef = useRef(null);
   const chatFileInputRef = useRef(null);
@@ -110,13 +175,7 @@ export default function AdminPage() {
           // ignore
         }
       }
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        try {
-          window.speechSynthesis.cancel();
-        } catch {
-          // ignore
-        }
-      }
+      voiceQueueRef.current?.clear();
     };
   }, []);
 
@@ -127,7 +186,23 @@ export default function AdminPage() {
     }
     const roomKey = sanitizeInterviewRoomKey(activeInterviewApp);
     const unsub = onValue(ref(db, `liveInterviews/${roomKey}`), (snap) => {
-      setInterviewRoomState(snap.val() || { status: 'waiting', applicantCall: {} });
+      const val = snap.val() || { status: 'waiting', applicantCall: {} };
+      setInterviewRoomState(val);
+
+      const appCall = val?.applicantCall || {};
+      if (
+        val?.status === 'live' &&
+        appCall.spokenPrompt &&
+        appCall.spokenId &&
+        !seenApplicantSpokenIdsRef.current.has(appCall.spokenId)
+      ) {
+        seenApplicantSpokenIdsRef.current.add(appCall.spokenId);
+        voiceQueueRef.current?.enqueue(appCall.spokenPrompt);
+      }
+
+      if (val?.status === 'ended') {
+        voiceQueueRef.current?.clear();
+      }
     });
     return () => unsub();
   }, [activeInterviewApp]);
@@ -246,28 +321,12 @@ export default function AdminPage() {
     }
   }, [threadMessages, activeTab]);
 
-  const streamPhraseImmediately = async (roomKey, phrase) => {
-    const clean = String(phrase || '').trim();
-    if (!clean || !roomKey || clean === lastSpokenPhraseRef.current) return;
-    lastSpokenPhraseRef.current = clean;
-    setSpokenText(clean);
-
-    const spokenId = `live_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    await update(ref(db, `liveInterviews/${roomKey}`), {
-      status: 'live',
-      spokenPrompt: clean,
-      spokenId,
-      interviewerSpeaking: true,
-      updatedAt: Date.now(),
-    });
-    speakBritishLine(clean);
-  };
-
   const handleOpenApplicantInterview = async (app) => {
     const roomKey = sanitizeInterviewRoomKey(app);
     setActiveInterviewApp(app);
     setSpokenText('');
-    lastSpokenPhraseRef.current = '';
+    spokenCursorRef.current = '';
+    seenApplicantSpokenIdsRef.current.clear();
     await update(ref(db, `liveInterviews/${roomKey}`), {
       status: 'live',
       interviewerName: 'Clara Bennett',
@@ -302,7 +361,7 @@ export default function AdminPage() {
     }
 
     adminMicKeepAliveRef.current = true;
-    lastSpokenPhraseRef.current = '';
+    spokenCursorRef.current = '';
     setSpokenText('');
     setAdminMicOn(true);
     await update(ref(db, `liveInterviews/${roomKey}`), {
@@ -323,14 +382,39 @@ export default function AdminPage() {
         recognitionRef.current = rec;
 
         rec.onresult = (event) => {
-          let combined = '';
-          for (let i = event.resultIndex; i < event.results.length; i++) {
-            combined += `${event.results[i][0]?.transcript || ''} `;
+          let fullTranscript = '';
+          let latestFinalChunk = '';
+
+          for (let i = 0; i < event.results.length; i++) {
+            const res = event.results[i];
+            const part = res[0]?.transcript || '';
+            fullTranscript += `${part} `;
+            if (res.isFinal && i >= event.resultIndex) {
+              latestFinalChunk += `${part} `;
+            }
           }
-          const clean = combined.trim();
-          if (clean) {
-            streamPhraseImmediately(roomKey, clean).catch(() => {});
+
+          const cleanFull = fullTranscript.trim();
+          if (cleanFull) {
+            setSpokenText(cleanFull);
           }
+
+          const candidate = latestFinalChunk.trim();
+          if (!candidate) return;
+
+          const delta = extractNewSpeechDelta(candidate, spokenCursorRef.current);
+          if (!delta) return;
+          spokenCursorRef.current = candidate;
+
+          const spokenId = `adm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          update(ref(db, `liveInterviews/${roomKey}`), {
+            status: 'live',
+            spokenPrompt: delta,
+            spokenId,
+            interviewerSpeaking: true,
+            updatedAt: Date.now(),
+          }).catch(() => {});
+          voiceQueueRef.current?.enqueue(delta);
         };
 
         rec.onerror = () => {
@@ -375,6 +459,7 @@ export default function AdminPage() {
     } catch {
       // ignore
     }
+    voiceQueueRef.current?.clear();
     setAdminMicOn(false);
     await update(ref(db, `liveInterviews/${roomKey}`), {
       status: 'ended',
@@ -383,7 +468,7 @@ export default function AdminPage() {
     });
     setActiveInterviewApp(null);
     setSpokenText('');
-    lastSpokenPhraseRef.current = '';
+    spokenCursorRef.current = '';
   };
 
   const handleReopenPaymentWindow = async (appId) => {
