@@ -32,10 +32,10 @@ const ADMIN_TABS = [
 ];
 
 function sanitizeInterviewRoomKey(app) {
-  return String(app?.applicationId || app?.email || app?.fullName || 'applicant')
+  const raw = String(app?.email || app?.applicationId || app?.id || app?.fullName || 'applicant')
     .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, '_');
+    .toLowerCase();
+  return raw.replace(/[^a-z0-9]/g, '_');
 }
 
 function speakBritishLine(text, onDone) {
@@ -43,7 +43,6 @@ function speakBritishLine(text, onDone) {
     onDone?.();
     return;
   }
-  window.speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(text);
   const voices = window.speechSynthesis.getVoices() || [];
   const ukVoice =
@@ -59,7 +58,7 @@ function speakBritishLine(text, onDone) {
   } else {
     utterance.lang = 'en-GB';
   }
-  utterance.rate = 0.96;
+  utterance.rate = 1.02;
   utterance.pitch = 1.02;
   utterance.onend = () => onDone?.();
   utterance.onerror = () => onDone?.();
@@ -88,6 +87,8 @@ export default function AdminPage() {
   const [adminMicOn, setAdminMicOn] = useState(false);
   const [spokenText, setSpokenText] = useState('');
   const recognitionRef = useRef(null);
+  const adminMicKeepAliveRef = useRef(false);
+  const lastSpokenPhraseRef = useRef('');
 
   const chatBoxRef = useRef(null);
   const chatFileInputRef = useRef(null);
@@ -100,15 +101,21 @@ export default function AdminPage() {
       };
     }
     return () => {
+      adminMicKeepAliveRef.current = false;
       if (recognitionRef.current) {
         try {
+          recognitionRef.current.onend = null;
           recognitionRef.current.stop();
         } catch {
           // ignore
         }
       }
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // ignore
+        }
       }
     };
   }, []);
@@ -239,10 +246,28 @@ export default function AdminPage() {
     }
   }, [threadMessages, activeTab]);
 
+  const streamPhraseImmediately = async (roomKey, phrase) => {
+    const clean = String(phrase || '').trim();
+    if (!clean || !roomKey || clean === lastSpokenPhraseRef.current) return;
+    lastSpokenPhraseRef.current = clean;
+    setSpokenText(clean);
+
+    const spokenId = `live_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    await update(ref(db, `liveInterviews/${roomKey}`), {
+      status: 'live',
+      spokenPrompt: clean,
+      spokenId,
+      interviewerSpeaking: true,
+      updatedAt: Date.now(),
+    });
+    speakBritishLine(clean);
+  };
+
   const handleOpenApplicantInterview = async (app) => {
     const roomKey = sanitizeInterviewRoomKey(app);
     setActiveInterviewApp(app);
     setSpokenText('');
+    lastSpokenPhraseRef.current = '';
     await update(ref(db, `liveInterviews/${roomKey}`), {
       status: 'live',
       interviewerName: 'Clara Bennett',
@@ -263,29 +288,21 @@ export default function AdminPage() {
         : null;
 
     if (adminMicOn) {
+      adminMicKeepAliveRef.current = false;
       try {
         recognitionRef.current?.stop();
       } catch {
         // ignore
       }
       setAdminMicOn(false);
-      const finalPhrase = spokenText.trim();
       await update(ref(db, `liveInterviews/${roomKey}`), {
         interviewerSpeaking: false,
-        ...(finalPhrase
-          ? {
-              spokenPrompt: finalPhrase,
-              spokenId: `s_${Date.now()}`,
-              updatedAt: Date.now(),
-            }
-          : {}),
       });
-      if (finalPhrase) {
-        speakBritishLine(finalPhrase);
-      }
       return;
     }
 
+    adminMicKeepAliveRef.current = true;
+    lastSpokenPhraseRef.current = '';
     setSpokenText('');
     setAdminMicOn(true);
     await update(ref(db, `liveInterviews/${roomKey}`), {
@@ -295,48 +312,64 @@ export default function AdminPage() {
     });
 
     if (!SpeechRecognition) return;
-    const rec = new SpeechRecognition();
-    rec.lang = 'en-GB';
-    rec.interimResults = true;
-    rec.continuous = true;
-    recognitionRef.current = rec;
 
-    rec.onresult = (event) => {
-      let combined = '';
-      for (let i = 0; i < event.results.length; i++) {
-        combined += `${event.results[i][0]?.transcript || ''} `;
+    const startContinuousListener = () => {
+      if (!adminMicKeepAliveRef.current) return;
+      try {
+        const rec = new SpeechRecognition();
+        rec.lang = 'en-GB';
+        rec.interimResults = true;
+        rec.continuous = true;
+        recognitionRef.current = rec;
+
+        rec.onresult = (event) => {
+          let combined = '';
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            combined += `${event.results[i][0]?.transcript || ''} `;
+          }
+          const clean = combined.trim();
+          if (clean) {
+            streamPhraseImmediately(roomKey, clean).catch(() => {});
+          }
+        };
+
+        rec.onerror = () => {
+          if (!adminMicKeepAliveRef.current) {
+            setAdminMicOn(false);
+            update(ref(db, `liveInterviews/${roomKey}`), { interviewerSpeaking: false }).catch(
+              () => {}
+            );
+          }
+        };
+
+        rec.onend = () => {
+          if (adminMicKeepAliveRef.current) {
+            try {
+              rec.start();
+            } catch {
+              // ignore
+            }
+          } else {
+            setAdminMicOn(false);
+            update(ref(db, `liveInterviews/${roomKey}`), { interviewerSpeaking: false }).catch(
+              () => {}
+            );
+          }
+        };
+
+        rec.start();
+      } catch {
+        // ignore
       }
-      const clean = combined.trim();
-      setSpokenText(clean);
-      if (clean) {
-        update(ref(db, `liveInterviews/${roomKey}`), {
-          spokenPrompt: clean,
-          spokenId: `live_${Date.now()}`,
-          interviewerSpeaking: true,
-        }).catch(() => {});
-      }
     };
 
-    rec.onerror = () => {
-      setAdminMicOn(false);
-      update(ref(db, `liveInterviews/${roomKey}`), { interviewerSpeaking: false }).catch(
-        () => {}
-      );
-    };
-
-    rec.onend = () => {
-      setAdminMicOn(false);
-      update(ref(db, `liveInterviews/${roomKey}`), { interviewerSpeaking: false }).catch(
-        () => {}
-      );
-    };
-
-    rec.start();
+    startContinuousListener();
   };
 
   const handleEndApplicantInterview = async () => {
     if (!activeInterviewApp) return;
     const roomKey = sanitizeInterviewRoomKey(activeInterviewApp);
+    adminMicKeepAliveRef.current = false;
     try {
       recognitionRef.current?.stop();
     } catch {
@@ -350,6 +383,7 @@ export default function AdminPage() {
     });
     setActiveInterviewApp(null);
     setSpokenText('');
+    lastSpokenPhraseRef.current = '';
   };
 
   const handleReopenPaymentWindow = async (appId) => {
@@ -738,14 +772,35 @@ export default function AdminPage() {
                   </span>
                 </div>
 
-                <div className="p-3.5 rounded-xl bg-slate-800 text-xs space-y-1">
-                  <p className="font-bold text-blue-300">Applicant Response:</p>
-                  <p className="text-white text-sm">
-                    {interviewRoomState?.applicantCall?.transcript ||
-                      (interviewRoomState?.applicantCall?.speaking
-                        ? 'Applicant is speaking...'
-                        : 'Waiting for applicant response...')}
-                  </p>
+                <div className="grid md:grid-cols-12 gap-4 items-center">
+                  <div className="md:col-span-5 rounded-2xl bg-slate-950 border border-slate-700 overflow-hidden aspect-video flex items-center justify-center relative">
+                    {interviewRoomState?.applicantCall?.videoFrame ? (
+                      <img
+                        src={interviewRoomState.applicantCall.videoFrame}
+                        alt="Applicant live video"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <p className="text-xs text-slate-400 px-3 text-center">
+                        {interviewRoomState?.applicantPresence?.online
+                          ? 'Applicant camera connecting...'
+                          : 'Waiting for applicant video...'}
+                      </p>
+                    )}
+                    <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded bg-black/70 text-[11px] font-bold">
+                      {activeInterviewApp.fullName || 'Applicant'}
+                    </span>
+                  </div>
+
+                  <div className="md:col-span-7 p-3.5 rounded-xl bg-slate-800 text-xs space-y-1">
+                    <p className="font-bold text-blue-300">Live Voice Stream:</p>
+                    <p className="text-white text-sm">
+                      {interviewRoomState?.applicantCall?.transcript ||
+                        (interviewRoomState?.applicantCall?.speaking
+                          ? 'Applicant speaking live...'
+                          : 'Live voice line open')}
+                    </p>
+                  </div>
                 </div>
 
                 {spokenText && (
@@ -764,7 +819,7 @@ export default function AdminPage() {
                     }`}
                   >
                     {adminMicOn ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}
-                    <span>{adminMicOn ? 'Speaking (Tap to Send)' : 'Mic'}</span>
+                    <span>{adminMicOn ? 'Mic Live' : 'Mic'}</span>
                   </button>
 
                   <button
