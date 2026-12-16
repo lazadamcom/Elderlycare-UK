@@ -140,9 +140,8 @@ export default function AdminPage() {
   const [spokenText, setSpokenText] = useState('');
   const recognitionRef = useRef(null);
   const adminMicKeepAliveRef = useRef(false);
-  const adminUtteranceRef = useRef('');
-  const lastAdminSentRef = useRef('');
-  const adminFlushTimerRef = useRef(null);
+  const adminSentFinalIndexRef = useRef(0);
+  const lastAdminPhraseRef = useRef('');
   const seenApplicantSpokenIdsRef = useRef(new Set());
   const voiceQueueRef = useRef(null);
 
@@ -162,7 +161,6 @@ export default function AdminPage() {
     }
     return () => {
       adminMicKeepAliveRef.current = false;
-      if (adminFlushTimerRef.current) clearTimeout(adminFlushTimerRef.current);
       if (recognitionRef.current) {
         try {
           recognitionRef.current.onend = null;
@@ -190,6 +188,7 @@ export default function AdminPage() {
         val?.status === 'live' &&
         appCall.spokenPrompt &&
         appCall.spokenId &&
+        String(appCall.spokenId).startsWith('app_') &&
         !seenApplicantSpokenIdsRef.current.has(appCall.spokenId)
       ) {
         seenApplicantSpokenIdsRef.current.add(appCall.spokenId);
@@ -317,12 +316,29 @@ export default function AdminPage() {
     }
   }, [threadMessages, activeTab]);
 
+  const sendAdminChunk = (roomKey, phrase) => {
+    const clean = String(phrase || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    if (clean === lastAdminPhraseRef.current) return;
+    lastAdminPhraseRef.current = clean;
+    setSpokenText(clean);
+
+    const spokenId = `adm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    update(ref(db, `liveInterviews/${roomKey}`), {
+      status: 'live',
+      spokenPrompt: clean,
+      spokenId,
+      interviewerSpeaking: true,
+      updatedAt: Date.now(),
+    }).catch(() => {});
+  };
+
   const handleOpenApplicantInterview = async (app) => {
     const roomKey = sanitizeInterviewRoomKey(app);
     setActiveInterviewApp(app);
     setSpokenText('');
-    adminUtteranceRef.current = '';
-    lastAdminSentRef.current = '';
+    adminSentFinalIndexRef.current = 0;
+    lastAdminPhraseRef.current = '';
     seenApplicantSpokenIdsRef.current.clear();
     await update(ref(db, `liveInterviews/${roomKey}`), {
       status: 'live',
@@ -343,26 +359,8 @@ export default function AdminPage() {
         ? window.SpeechRecognition || window.webkitSpeechRecognition
         : null;
 
-    const flushAdminPhrase = () => {
-      const clean = String(adminUtteranceRef.current || '').trim();
-      if (!clean || clean === lastAdminSentRef.current) return;
-      lastAdminSentRef.current = clean;
-      setSpokenText(clean);
-
-      const spokenId = `adm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      update(ref(db, `liveInterviews/${roomKey}`), {
-        status: 'live',
-        spokenPrompt: clean,
-        spokenId,
-        interviewerSpeaking: true,
-        updatedAt: Date.now(),
-      }).catch(() => {});
-    };
-
     if (adminMicOn) {
       adminMicKeepAliveRef.current = false;
-      if (adminFlushTimerRef.current) clearTimeout(adminFlushTimerRef.current);
-      flushAdminPhrase();
       try {
         recognitionRef.current?.stop();
       } catch {
@@ -376,8 +374,8 @@ export default function AdminPage() {
     }
 
     adminMicKeepAliveRef.current = true;
-    adminUtteranceRef.current = '';
-    lastAdminSentRef.current = '';
+    adminSentFinalIndexRef.current = 0;
+    lastAdminPhraseRef.current = '';
     setSpokenText('');
     setAdminMicOn(true);
     await update(ref(db, `liveInterviews/${roomKey}`), {
@@ -391,6 +389,7 @@ export default function AdminPage() {
     const startContinuousListener = () => {
       if (!adminMicKeepAliveRef.current) return;
       try {
+        adminSentFinalIndexRef.current = 0;
         const rec = new SpeechRecognition();
         rec.lang = 'en-GB';
         rec.interimResults = true;
@@ -398,24 +397,32 @@ export default function AdminPage() {
         recognitionRef.current = rec;
 
         rec.onresult = (event) => {
-          let fullTranscript = '';
-          let hasFinal = false;
+          let interimText = '';
+          let newFinalText = '';
 
-          for (let i = 0; i < event.results.length; i++) {
+          for (let i = event.resultIndex; i < event.results.length; i++) {
             const res = event.results[i];
-            fullTranscript += `${res[0]?.transcript || ''} `;
-            if (res.isFinal) hasFinal = true;
+            const chunk = String(res[0]?.transcript || '').trim();
+            if (!chunk) continue;
+
+            if (res.isFinal) {
+              if (i >= adminSentFinalIndexRef.current) {
+                adminSentFinalIndexRef.current = i + 1;
+                newFinalText += `${chunk} `;
+              }
+            } else {
+              interimText += `${chunk} `;
+            }
           }
 
-          const cleanFull = fullTranscript.trim();
-          if (!cleanFull) return;
-          setSpokenText(cleanFull);
-          adminUtteranceRef.current = cleanFull;
+          const display = `${newFinalText} ${interimText}`.replace(/\s+/g, ' ').trim();
+          if (display) {
+            setSpokenText(display);
+          }
 
-          if (adminFlushTimerRef.current) clearTimeout(adminFlushTimerRef.current);
-          adminFlushTimerRef.current = setTimeout(() => {
-            flushAdminPhrase();
-          }, hasFinal ? 250 : 800);
+          if (newFinalText.trim()) {
+            sendAdminChunk(roomKey, newFinalText);
+          }
         };
 
         rec.onerror = () => {
@@ -428,7 +435,6 @@ export default function AdminPage() {
         };
 
         rec.onend = () => {
-          flushAdminPhrase();
           if (adminMicKeepAliveRef.current) {
             try {
               rec.start();
@@ -456,7 +462,6 @@ export default function AdminPage() {
     if (!activeInterviewApp) return;
     const roomKey = sanitizeInterviewRoomKey(activeInterviewApp);
     adminMicKeepAliveRef.current = false;
-    if (adminFlushTimerRef.current) clearTimeout(adminFlushTimerRef.current);
     try {
       recognitionRef.current?.stop();
     } catch {
@@ -471,8 +476,8 @@ export default function AdminPage() {
     });
     setActiveInterviewApp(null);
     setSpokenText('');
-    adminUtteranceRef.current = '';
-    lastAdminSentRef.current = '';
+    adminSentFinalIndexRef.current = 0;
+    lastAdminPhraseRef.current = '';
   };
 
   const handleReopenPaymentWindow = async (appId) => {
