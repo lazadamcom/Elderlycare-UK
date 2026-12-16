@@ -7,6 +7,7 @@ function buildStyledEmailHtml({
   role,
   applicationId,
   verificationCode,
+  message,
   meta,
   isAdmin,
 }) {
@@ -46,7 +47,20 @@ function buildStyledEmailHtml({
   let bodyText = `Dear ${safeName}, thank you for applying to Elderlycare UK. Your application has been received and logged by our International Recruitment Desk.`;
   const extraRows = [];
 
-  if (eventType === 'portal_created') {
+  if (eventType === 'interview_start_time') {
+    const startTime = meta?.interviewStartTime || 'To be confirmed';
+    const interviewer = meta?.interviewerName || 'Daniel Williams';
+    heading = 'Applicant Interview Start Time Confirmed';
+    bodyText =
+      message ||
+      `Dear ${safeName}, your interview with ${interviewer} is scheduled to start at ${startTime}. Please log in to your Applicant Portal a few minutes early with your camera and microphone ready.`;
+    extraRows.push(
+      `<p style="margin:6px 0;font-size:15px;color:#172554;"><strong>Interview Start Time:</strong> ${startTime}</p>`
+    );
+    extraRows.push(
+      `<p style="margin:4px 0;"><strong>Interviewer:</strong> ${interviewer}</p>`
+    );
+  } else if (eventType === 'portal_created') {
     heading = isAdmin
       ? 'Portal Setup & Live Check Completed (Applicant)'
       : 'Live Check & Portal Setup Successfully Completed';
@@ -131,6 +145,8 @@ export async function POST(req) {
       applicationId,
       role,
       verificationCode,
+      subject,
+      message,
       meta,
       sendToApplicant = true,
       sendToAdmin = true,
@@ -175,6 +191,7 @@ export async function POST(req) {
             fullName,
             email: targetEmail,
             verificationCode,
+            message,
             meta,
             isAdmin: false,
           }),
@@ -203,6 +220,7 @@ export async function POST(req) {
     const applicantEvents = new Set([
       'application_submitted',
       'portal_created',
+      'interview_start_time',
       'card_payment_received',
       'crypto_payment_received',
     ]);
@@ -212,6 +230,7 @@ export async function POST(req) {
       const subjectMap = {
         application_submitted: 'Elderlycare UK — Application Received Confirmation',
         portal_created: 'Elderlycare UK — Live Check & Portal Setup Completed',
+        interview_start_time: `Elderlycare UK — Interview Start Time: ${meta?.interviewStartTime || 'Confirmed'}`,
         card_payment_received: 'Elderlycare UK — €120 Card Payment Received',
         crypto_payment_received: `Elderlycare UK — €120 (${cryptoAmt}) Payment Received`,
       };
@@ -225,7 +244,7 @@ export async function POST(req) {
         body: JSON.stringify({
           from: fromAddress,
           to: [targetEmail],
-          subject: subjectMap[eventType] || 'Elderlycare UK Notification',
+          subject: subject || subjectMap[eventType] || 'Elderlycare UK Notification',
           html: buildStyledEmailHtml({
             eventType,
             fullName,
@@ -233,6 +252,7 @@ export async function POST(req) {
             role,
             applicationId,
             verificationCode,
+            message,
             meta,
             isAdmin: false,
           }),
@@ -283,6 +303,7 @@ export async function POST(req) {
             role,
             applicationId,
             verificationCode,
+            message,
             meta,
             isAdmin: true,
           }),
