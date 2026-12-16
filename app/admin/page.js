@@ -22,6 +22,7 @@ import {
   MicOff,
   PhoneOff,
   Radio,
+  CalendarClock,
 } from 'lucide-react';
 
 const ADMIN_TABS = [
@@ -53,13 +54,16 @@ export default function AdminPage() {
   const [cryptoPayments, setCryptoPayments] = useState([]);
   const [applications, setApplications] = useState([]);
   const [chatThreads, setChatThreads] = useState([]);
-  const [selectedThread, setSelectedThread] = useState(null); // { basePath, threadKey }
+  const [selectedThread, setSelectedThread] = useState(null);
   const [threadMessages, setThreadMessages] = useState([]);
   const [replyText, setReplyText] = useState('');
   const [selectedFile, setSelectedFile] = useState(null);
   const [uploadingFile, setUploadingFile] = useState(false);
   const [busyActionId, setBusyActionId] = useState('');
   const [reopenedAppId, setReopenedAppId] = useState('');
+
+  const [interviewTimesByApp, setInterviewTimesByApp] = useState({});
+  const [sentStartTimeAppId, setSentStartTimeAppId] = useState('');
 
   const [activeInterviewApp, setActiveInterviewApp] = useState(null);
   const [interviewRoomState, setInterviewRoomState] = useState({
@@ -468,6 +472,57 @@ export default function AdminPage() {
     }
   }, [threadMessages, activeTab]);
 
+  const handleSendInterviewStartTime = async (app) => {
+    if (!app?.id) return;
+    const rawTime = String(interviewTimesByApp[app.id] || app.interviewStartLabel || '').trim();
+    const startTimeLabel =
+      rawTime ||
+      new Date(Date.now() + 60 * 60 * 1000).toLocaleString('en-GB', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      });
+
+    setBusyActionId(`start_time_${app.id}`);
+    const roomKey = sanitizeInterviewRoomKey(app);
+
+    try {
+      await update(ref(db, `applications/${app.id}`), {
+        interviewStartLabel: startTimeLabel,
+        interviewScheduledAt: Date.now(),
+      });
+
+      await update(ref(db, `liveInterviews/${roomKey}`), {
+        scheduledStartLabel: startTimeLabel,
+        interviewerName: 'Daniel Williams',
+        updatedAt: Date.now(),
+      });
+
+      if (app.email) {
+        await fetch('/api/email', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            eventType: 'interview_start_time',
+            email: app.email,
+            fullName: app.fullName || 'Applicant',
+            subject: `Elderlycare UK — Interview Starts at ${startTimeLabel}`,
+            message: `Hello ${app.fullName || 'Applicant'}, your interview with Daniel Williams will start at ${startTimeLabel}.`,
+            meta: {
+              interviewStartTime: startTimeLabel,
+              interviewerName: 'Daniel Williams',
+              role: app.role || 'Care Role',
+            },
+          }),
+        }).catch(() => {});
+      }
+
+      setSentStartTimeAppId(app.id);
+      setTimeout(() => setSentStartTimeAppId(''), 2500);
+    } finally {
+      setBusyActionId('');
+    }
+  };
+
   const handleOpenApplicantInterview = async (app) => {
     unlockAdminAudioOutput();
     const roomKey = sanitizeInterviewRoomKey(app);
@@ -479,7 +534,7 @@ export default function AdminPage() {
 
     await update(ref(db, `liveInterviews/${roomKey}`), {
       status: 'live',
-      interviewerName: 'Clara Bennett',
+      interviewerName: 'Daniel Williams',
       interviewerTitle: 'Elderlycare UK · Recruitment Panel',
       interviewerSpeaking: true,
       applicantName: app.fullName || '',
@@ -565,30 +620,49 @@ export default function AdminPage() {
     startAdminRecognitionNow(roomKey);
   };
 
-  const handleEndApplicantInterview = async () => {
-    if (!activeInterviewApp) return;
-    const roomKey = sanitizeInterviewRoomKey(activeInterviewApp);
+  const handleEndApplicantInterview = async (appOverride = null) => {
+    const targetApp = appOverride || activeInterviewApp;
+    if (!targetApp) return;
+    const roomKey = sanitizeInterviewRoomKey(targetApp);
     adminMicKeepAliveRef.current = false;
     stopAdminRecognition();
     cleanupAdminRtc();
     setAdminMicOn(false);
     setSpokenText('');
     setMicError('');
+
+    const endedAt = Date.now();
     await update(ref(db, `liveInterviews/${roomKey}`), {
       status: 'ended',
       interviewerSpeaking: false,
-      endedAt: Date.now(),
+      endedAt,
+      cosWindowHours: 48,
+      cosWindowExpiresAt: endedAt + 48 * 60 * 60 * 1000,
     });
-    activeRoomKeyRef.current = '';
-    setActiveInterviewApp(null);
+
+    if (targetApp.id) {
+      await update(ref(db, `applications/${targetApp.id}`), {
+        interviewCompleted: true,
+        interviewEndedAt: endedAt,
+        cosWindowHours: 48,
+        cosWindowIssuedAt: endedAt,
+      }).catch(() => {});
+    }
+
+    if (activeInterviewApp && sanitizeInterviewRoomKey(activeInterviewApp) === roomKey) {
+      activeRoomKeyRef.current = '';
+      setActiveInterviewApp(null);
+    }
   };
 
   const handleReopenPaymentWindow = async (appId) => {
     if (!appId) return;
     setReopenedAppId(appId);
+    const now = Date.now();
     try {
       await update(ref(db, `applications/${appId}`), {
-        cosWindowIssuedAt: Date.now(),
+        cosWindowHours: 48,
+        cosWindowIssuedAt: now,
       });
     } finally {
       setTimeout(() => setReopenedAppId(''), 1500);
@@ -1026,7 +1100,7 @@ export default function AdminPage() {
 
                   <button
                     type="button"
-                    onClick={handleEndApplicantInterview}
+                    onClick={() => handleEndApplicantInterview(activeInterviewApp)}
                     className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs sm:text-sm font-extrabold"
                   >
                     <PhoneOff className="w-4 h-4" />
@@ -1068,6 +1142,40 @@ export default function AdminPage() {
                         <span className="block text-xs font-bold text-slate-500">Role</span>
                         <span className="font-bold text-blue-900">{app.role || '—'}</span>
                       </div>
+                    </div>
+
+                    {/* Exact Interview Start Time Email Trigger */}
+                    <div className="flex flex-wrap items-center gap-2.5 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                      <CalendarClock className="w-4 h-4 text-blue-700 shrink-0" />
+                      <input
+                        type="text"
+                        value={
+                          interviewTimesByApp[app.id] !== undefined
+                            ? interviewTimesByApp[app.id]
+                            : app.interviewStartLabel || ''
+                        }
+                        onChange={(e) =>
+                          setInterviewTimesByApp((prev) => ({
+                            ...prev,
+                            [app.id]: e.target.value,
+                          }))
+                        }
+                        placeholder="e.g. Today at 2:30 PM WAT or 16 Dec 2026, 14:00"
+                        className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm font-semibold text-slate-900"
+                      />
+                      <button
+                        type="button"
+                        disabled={busyActionId === `start_time_${app.id}`}
+                        onClick={() => handleSendInterviewStartTime(app)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-extrabold transition"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>
+                          {sentStartTimeAppId === app.id
+                            ? 'Start Time Sent'
+                            : 'Send Start Time Email'}
+                        </span>
+                      </button>
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1125,8 +1233,8 @@ export default function AdminPage() {
                           <RotateCcw className="w-3.5 h-3.5" />
                           <span>
                             {reopenedAppId === app.id
-                              ? 'Payment Window Reopened'
-                              : 'Reopen 24h Payment Window'}
+                              ? '48h Payment Window Reopened'
+                              : 'Reopen 48h Payment Window'}
                           </span>
                         </button>
                       </div>
