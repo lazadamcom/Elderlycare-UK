@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
-import { ref, onValue, set, update } from 'firebase/database';
+import { ref, onValue, set, update, push } from 'firebase/database';
 import { db } from '@/lib/firebase';
 import {
   Video,
@@ -15,37 +15,18 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 
+const RTC_CONFIG = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+  ],
+};
+
 function getRoomKey({ applicantEmail, applicationId, applicantName }) {
   const raw = String(applicantEmail || applicationId || applicantName || 'applicant')
     .trim()
     .toLowerCase();
   return raw.replace(/[^a-z0-9]/g, '_');
-}
-
-function normalizePhrase(text) {
-  return String(text || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9\s']/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function pickBritishFemaleVoice() {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
-  const voices = window.speechSynthesis.getVoices() || [];
-  const ukVoices = voices.filter((v) => /en-GB|en_GB/i.test(v.lang));
-  const femaleHints =
-    /female|woman|libby|sonia|hazel|kate|serena|martha|victoria|fiona|emily|charlotte|chloe/i;
-  const maleHints = /\bdaniel\b|\boliver\b|\barthur\b|\bryan\b|\bgeorge\b|\bthomas\b|\bmale\b/i;
-
-  return (
-    ukVoices.find((v) => femaleHints.test(v.name)) ||
-    ukVoices.find((v) => !maleHints.test(v.name)) ||
-    ukVoices[0] ||
-    voices.find((v) => femaleHints.test(v.name)) ||
-    voices.find((v) => /^en/i.test(v.lang)) ||
-    null
-  );
 }
 
 export default function LiveInterviewRoom({
@@ -62,206 +43,114 @@ export default function LiveInterviewRoom({
     status: 'waiting',
     interviewerName: 'Clara Bennett',
     interviewerTitle: 'Elderlycare UK · Recruitment Panel',
-    spokenPrompt: '',
-    spokenId: '',
     interviewerSpeaking: false,
   });
 
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [isInterviewerSpeaking, setIsInterviewerSpeaking] = useState(false);
-
   const [camOn, setCamOn] = useState(true);
   const [micOn, setMicOn] = useState(true);
   const [mediaError, setMediaError] = useState('');
-  const [liveTranscript, setLiveTranscript] = useState('');
 
   const localVideoRef = useRef(null);
+  const remoteAudioRef = useRef(null);
   const captureCanvasRef = useRef(null);
   const streamRef = useRef(null);
-  const recognitionRef = useRef(null);
-  const micActiveRef = useRef(false);
-  const isSpeakingOutRef = useRef(false);
-  const ttsQueueRef = useRef([]);
-  const lastSentNormRef = useRef('');
-  const lastSentAtRef = useRef(0);
-  const lastHeardNormRef = useRef('');
-  const lastHeardAtRef = useRef(0);
-  const seenSpokenIdsRef = useRef(new Set());
+  const pcRef = useRef(null);
+  const pendingCandidatesRef = useRef([]);
+  const handledOfferSdpRef = useRef('');
 
-  const stopRecognition = () => {
-    if (recognitionRef.current) {
+  const cleanupPeer = () => {
+    pendingCandidatesRef.current = [];
+    handledOfferSdpRef.current = '';
+    if (pcRef.current) {
       try {
-        recognitionRef.current.onresult = null;
-        recognitionRef.current.onerror = null;
-        recognitionRef.current.onend = null;
-        recognitionRef.current.stop();
+        pcRef.current.ontrack = null;
+        pcRef.current.onicecandidate = null;
+        pcRef.current.close();
       } catch {
         // ignore
       }
-      recognitionRef.current = null;
+      pcRef.current = null;
     }
   };
 
-  const startRecognitionNow = () => {
-    if (typeof window === 'undefined') return;
-    if (!micActiveRef.current || isSpeakingOutRef.current) return;
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) return;
+  const ensurePeerConnection = (mediaStream) => {
+    if (pcRef.current) return pcRef.current;
 
-    stopRecognition();
+    const pc = new RTCPeerConnection(RTC_CONFIG);
+    pcRef.current = pc;
 
-    try {
-      const rec = new SpeechRecognition();
-      rec.lang = 'en-GB';
-      rec.interimResults = false;
-      rec.continuous = false;
-      rec.maxAlternatives = 1;
-      recognitionRef.current = rec;
-
-      rec.onresult = (event) => {
-        if (!micActiveRef.current || isSpeakingOutRef.current) return;
-        let finalChunk = '';
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          if (event.results[i]?.isFinal) {
-            finalChunk += `${event.results[i][0]?.transcript || ''} `;
-          }
-        }
-        const clean = finalChunk.replace(/\s+/g, ' ').trim();
-        const norm = normalizePhrase(clean);
-        if (!clean || !norm) return;
-
-        const now = Date.now();
-        if (norm === lastSentNormRef.current && now - lastSentAtRef.current < 3000) {
-          return;
-        }
-        lastSentNormRef.current = norm;
-        lastSentAtRef.current = now;
-
-        setLiveTranscript(clean);
-        update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
-          speaking: true,
-          transcript: clean,
-          spokenPrompt: clean,
-          spokenId: `app_${now}_${Math.random().toString(36).slice(2, 6)}`,
-          updatedAt: now,
-        }).catch(() => {});
-      };
-
-      rec.onerror = () => {
-        // Retry on transient speech errors while active
-      };
-
-      rec.onend = () => {
-        recognitionRef.current = null;
-        if (micActiveRef.current && !isSpeakingOutRef.current) {
-          setTimeout(() => {
-            if (micActiveRef.current && !isSpeakingOutRef.current) {
-              startRecognitionNow();
-            }
-          }, 180);
-        }
-      };
-
-      rec.start();
-    } catch {
-      // ignore if browser blocks until gesture
-    }
-  };
-
-  const drainTtsQueue = () => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      isSpeakingOutRef.current = false;
-      setIsInterviewerSpeaking(false);
-      return;
-    }
-    if (isSpeakingOutRef.current || ttsQueueRef.current.length === 0) return;
-
-    const text = ttsQueueRef.current.shift();
-    if (!text) {
-      drainTtsQueue();
-      return;
+    const activeStream = mediaStream || streamRef.current;
+    if (activeStream) {
+      activeStream.getTracks().forEach((track) => {
+        pc.addTrack(track, activeStream);
+      });
     }
 
-    isSpeakingOutRef.current = true;
-    setIsInterviewerSpeaking(true);
-    stopRecognition();
-
-    const utterance = new SpeechSynthesisUtterance(text);
-    const voice = pickBritishFemaleVoice();
-    if (voice) {
-      utterance.voice = voice;
-      utterance.lang = voice.lang || 'en-GB';
-    } else {
-      utterance.lang = 'en-GB';
-    }
-    utterance.rate = 0.98;
-    utterance.pitch = 1.06;
-
-    const finishUtterance = () => {
-      if (ttsQueueRef.current.length > 0) {
-        isSpeakingOutRef.current = false;
-        drainTtsQueue();
-        return;
-      }
-      isSpeakingOutRef.current = false;
-      setIsInterviewerSpeaking(false);
-      if (micActiveRef.current) {
-        setTimeout(() => startRecognitionNow(), 250);
+    pc.ontrack = (event) => {
+      const [remoteStream] = event.streams || [];
+      if (remoteAudioRef.current && remoteStream) {
+        remoteAudioRef.current.srcObject = remoteStream;
+        remoteAudioRef.current.play().catch(() => {});
       }
     };
 
-    utterance.onend = finishUtterance;
-    utterance.onerror = finishUtterance;
+    pc.onicecandidate = (event) => {
+      if (event.candidate) {
+        push(
+          ref(db, `liveInterviews/${roomKey}/webrtc/applicantCandidates`),
+          event.candidate.toJSON()
+        ).catch(() => {});
+      }
+    };
 
-    try {
-      window.speechSynthesis.cancel();
-      window.speechSynthesis.speak(utterance);
-    } catch {
-      finishUtterance();
-    }
-  };
-
-  const enqueueInterviewerSpeech = (text) => {
-    const clean = String(text || '').replace(/\s+/g, ' ').trim();
-    const norm = normalizePhrase(clean);
-    if (!clean || !norm) return;
-    const now = Date.now();
-    if (norm === lastHeardNormRef.current && now - lastHeardAtRef.current < 3000) {
-      return;
-    }
-    lastHeardNormRef.current = norm;
-    lastHeardAtRef.current = now;
-    ttsQueueRef.current.push(clean);
-    drainTtsQueue();
+    return pc;
   };
 
   useEffect(() => {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.getVoices();
-      window.speechSynthesis.onvoiceschanged = () => {
-        window.speechSynthesis.getVoices();
-      };
-    }
-
     let active = true;
+
     async function startMedia() {
-      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return;
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+        setMediaError('Microphone/camera is not supported on this browser.');
+        return;
+      }
+
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: 'user', width: { ideal: 320 }, height: { ideal: 240 } },
-          audio: true,
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
         });
+
         if (!active) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
+
+        stream.getAudioTracks().forEach((t) => {
+          t.enabled = micOn;
+        });
+        stream.getVideoTracks().forEach((t) => {
+          t.enabled = camOn;
+        });
+
         streamRef.current = stream;
         if (localVideoRef.current) {
           localVideoRef.current.srcObject = stream;
         }
+
+        if (pcRef.current) {
+          stream.getTracks().forEach((track) => {
+            pcRef.current.addTrack(track, stream);
+          });
+        }
       } catch {
         if (active) {
-          setMediaError('Camera/microphone access is off or unavailable.');
+          setMediaError('Please allow microphone and camera access so the interviewer can hear you.');
           setCamOn(false);
           setMicOn(false);
         }
@@ -270,33 +159,68 @@ export default function LiveInterviewRoom({
 
     startMedia();
 
-    // Unlock speech/recognition on first tap anywhere inside the room
-    const unlockOnInteraction = () => {
-      if (micActiveRef.current && !recognitionRef.current && !isSpeakingOutRef.current) {
-        startRecognitionNow();
-      }
-    };
-    window.addEventListener('pointerdown', unlockOnInteraction, { passive: true });
-
     return () => {
       active = false;
-      micActiveRef.current = false;
-      ttsQueueRef.current = [];
-      stopRecognition();
-      window.removeEventListener('pointerdown', unlockOnInteraction);
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        try {
-          window.speechSynthesis.cancel();
-        } catch {
-          // ignore
-        }
-      }
+      cleanupPeer();
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
       }
     };
   }, []);
 
+  // Listen for WebRTC offer from Admin and answer with applicant's real audio/video stream
+  useEffect(() => {
+    const offerRef = ref(db, `liveInterviews/${roomKey}/webrtc/adminOffer`);
+    const unsubOffer = onValue(offerRef, async (snap) => {
+      const offer = snap.val();
+      if (!offer?.sdp || offer.sdp === handledOfferSdpRef.current) return;
+      handledOfferSdpRef.current = offer.sdp;
+
+      try {
+        const pc = ensurePeerConnection(streamRef.current);
+        await pc.setRemoteDescription(new RTCSessionDescription(offer));
+
+        for (const cand of pendingCandidatesRef.current) {
+          await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+        }
+        pendingCandidatesRef.current = [];
+
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+
+        await set(ref(db, `liveInterviews/${roomKey}/webrtc/applicantAnswer`), {
+          type: answer.type,
+          sdp: answer.sdp,
+          updatedAt: Date.now(),
+        });
+      } catch {
+        // ignore negotiation errors until next offer
+      }
+    });
+
+    const adminCandRef = ref(db, `liveInterviews/${roomKey}/webrtc/adminCandidates`);
+    const seenCandKeys = new Set();
+    const unsubCands = onValue(adminCandRef, async (snap) => {
+      const val = snap.val() || {};
+      for (const [key, cand] of Object.entries(val)) {
+        if (seenCandKeys.has(key) || !cand) continue;
+        seenCandKeys.add(key);
+        if (pcRef.current?.remoteDescription) {
+          await pcRef.current.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+        } else {
+          pendingCandidatesRef.current.push(cand);
+        }
+      }
+    });
+
+    return () => {
+      unsubOffer();
+      unsubCands();
+    };
+  }, [roomKey]);
+
+  // Stream live video snapshot to Firebase for admin preview
   useEffect(() => {
     if (!camOn || session.status === 'ended') {
       update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
@@ -343,19 +267,10 @@ export default function LiveInterviewRoom({
         t.enabled = micOn;
       });
     }
-
-    const shouldListen = micOn && session.status !== 'ended';
-    micActiveRef.current = shouldListen;
-
-    if (shouldListen) {
-      startRecognitionNow();
-    } else {
-      stopRecognition();
-      update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
-        speaking: false,
-        updatedAt: Date.now(),
-      }).catch(() => {});
-    }
+    update(ref(db, `liveInterviews/${roomKey}/applicantCall`), {
+      speaking: Boolean(micOn && session.status !== 'ended'),
+      updatedAt: Date.now(),
+    }).catch(() => {});
   }, [micOn, session.status, roomKey]);
 
   useEffect(() => {
@@ -381,38 +296,15 @@ export default function LiveInterviewRoom({
       const val = snap.val();
       if (!val) return;
 
-      const nextSession = {
+      setSession({
         status: val.status || 'waiting',
         interviewerName: val.interviewerName || 'Clara Bennett',
         interviewerTitle: val.interviewerTitle || 'Elderlycare UK · Recruitment Panel',
-        spokenPrompt: val.spokenPrompt || '',
-        spokenId: val.spokenId || '',
         interviewerSpeaking: Boolean(val.interviewerSpeaking),
-      };
-      setSession(nextSession);
+      });
 
-      if (
-        nextSession.status === 'live' &&
-        nextSession.spokenPrompt &&
-        nextSession.spokenId &&
-        String(nextSession.spokenId).startsWith('adm_') &&
-        !seenSpokenIdsRef.current.has(nextSession.spokenId)
-      ) {
-        seenSpokenIdsRef.current.add(nextSession.spokenId);
-        enqueueInterviewerSpeech(nextSession.spokenPrompt);
-      }
-
-      if (nextSession.status === 'ended') {
-        micActiveRef.current = false;
-        ttsQueueRef.current = [];
-        stopRecognition();
-        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-          try {
-            window.speechSynthesis.cancel();
-          } catch {
-            // ignore
-          }
-        }
+      if (val.status === 'ended') {
+        cleanupPeer();
       }
     });
 
@@ -429,10 +321,11 @@ export default function LiveInterviewRoom({
 
   const mins = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
   const secs = String(elapsedSec % 60).padStart(2, '0');
-  const speakingNow = isInterviewerSpeaking || session.interviewerSpeaking;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950 text-white flex flex-col">
+      <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
+
       <div className="px-4 sm:px-6 py-3.5 bg-slate-900/95 border-b border-slate-800 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <span
@@ -488,7 +381,7 @@ export default function LiveInterviewRoom({
             <div className="w-full md:flex-1 aspect-video max-h-[62vh] rounded-3xl bg-slate-900/90 border border-blue-400/25 shadow-2xl flex flex-col items-center justify-center p-6 text-center">
               <div
                 className={`w-24 h-24 sm:w-28 sm:h-28 rounded-full bg-blue-900 border-4 flex items-center justify-center transition ${
-                  speakingNow ? 'border-emerald-400 scale-105' : 'border-blue-400/40'
+                  session.interviewerSpeaking ? 'border-emerald-400 scale-105' : 'border-blue-400/40'
                 }`}
               >
                 <UserCheck className="w-12 h-12 text-blue-100" />
@@ -499,10 +392,10 @@ export default function LiveInterviewRoom({
                 <p className="text-xs sm:text-sm text-blue-200">{session.interviewerTitle}</p>
               </div>
 
-              {speakingNow && (
+              {session.interviewerSpeaking && (
                 <div className="mt-4 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-xs font-bold">
                   <Volume2 className="w-4 h-4 animate-pulse" />
-                  <span>Speaking (British English)</span>
+                  <span>Interviewer Speaking</span>
                 </div>
               )}
             </div>
@@ -522,7 +415,7 @@ export default function LiveInterviewRoom({
                 </div>
               )}
               <span className="absolute bottom-1.5 left-2 px-2 py-0.5 rounded bg-black/65 text-[10px] font-bold">
-                You
+                You · {micOn ? 'Mic On' : 'Muted'}
               </span>
             </div>
           </div>
@@ -530,12 +423,6 @@ export default function LiveInterviewRoom({
 
         {mediaError && (
           <p className="mt-3 text-xs font-semibold text-amber-300">{mediaError}</p>
-        )}
-
-        {micOn && liveTranscript && session.status !== 'ended' && (
-          <p className="mt-3 max-w-2xl text-center text-xs sm:text-sm text-blue-100 bg-slate-900/80 border border-slate-700 px-4 py-2 rounded-xl">
-            {liveTranscript}
-          </p>
         )}
       </div>
 
